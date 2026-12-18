@@ -17,6 +17,7 @@ namespace Bamboo
     class Octree;
     class Entity;
     class Camera;
+    class AssetManager;
 
     class Scene
     {
@@ -25,6 +26,12 @@ namespace Bamboo
         ~Scene();
 
         void Update(float deltaTime);
+
+        /// @brief 注入资源管理器（由 Application 在创建场景后调用）。
+        ///
+        /// 系统要通过 SystemContext 访问它来解析资源句柄；Scene 只做转发，
+        /// 自身不依赖 AssetManager 的完整定义（前向声明即可）。
+        void SetAssetManager(AssetManager *assetManager) { m_AssetManager = assetManager; }
 
         Entity CreateEntity(const std::string &name = std::string());
 
@@ -49,5 +56,7 @@ namespace Bamboo
         World m_World;
         std::unordered_map<UUID, Entity> m_EntityMap;
         SystemRegistry m_SystemRegistry;
+        /// 可空：没有注入时系统上下文里的 assetManager 为 nullptr
+        AssetManager *m_AssetManager{nullptr};
     };
 }

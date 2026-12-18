@@ -14,6 +14,7 @@
 
 #include "Batch/TriangleBatch.h"
 #include "Batch/QuadBatch.h"
+#include "Batch/SpriteBatch.h"
 #include "../Bamboo/Game/Application.h"
 
 #include <array>
@@ -99,22 +100,15 @@ namespace Bamboo
         /// 实现圆时必须同步在 StartBatch 里重置 CircleIndexCount / CircleVerticesPtr。
         uint32_t CircleIndexCount = 0;
 
-        // Sprite
-        Ref<VertexArray> SpriteVertexArray;
-        Ref<VertexBuffer> SpriteBuffer;
-        Ref<Shader> SpriteShader;
-        Vector3 SpriteVertexPositions[4];
-        SpriteVertex *SpriteVertices = nullptr;
-        SpriteVertex *SpriteVerticesPtr = nullptr;
-        uint32_t SpriteIndexCount = 0;
+        // Sprite —— 顶点/索引缓冲与纹理槽表都由 SpriteBatch 自管（RAII，不再手动 delete）
+        SpriteBatch spriteBatch;
 
-        uint32_t SpriteCount = 0;
-
-        uint32_t TextureSlotIndex = 1;
-        Ref<Texture2D> WhiteTexture;
-        /// 纹理槽分配表：纹理 → 槽位索引。
-        /// 用 map 而不是定长数组，这样同一个纹理复用同一槽位。（早期版本用过定长数组 TextureSlots，已废弃）
-        std::unordered_map<Ref<Texture2D>, uint32_t> TextureSlotMap;
+        /// 纹理来源（由 AssetManager 实现，Application 注入）。
+        ///
+        /// 渲染器**不持有纹理对象**：只在绑定的瞬间借一个 Texture* 调 Bind()。
+        /// 也没有自己的"句柄→id"映射缓存 —— ITextureSource::GetTexture(handle)
+        /// 就是唯一入口，内部已完成 memoize，渲染器不需要第二层缓存。
+        ITextureSource *TextureSource{nullptr};
 
         struct CameraData
         {
@@ -130,8 +124,10 @@ namespace Bamboo
 
     static Renderer2DData s_Data;
 
-    void Renderer2D::Init()
+    void Renderer2D::Init(ITextureSource *textureSource)
     {
+        s_Data.TextureSource = textureSource;
+
         // Triangle
         {
             s_Data.TriangleVertexArray = VertexArray::Create();
@@ -214,51 +210,15 @@ namespace Bamboo
         }
         // Sprite
         {
-            s_Data.SpriteVertexArray = VertexArray::Create();
-            s_Data.SpriteBuffer = VertexBuffer::Create(sizeof(SpriteVertex) * s_Data.MaxSpriteCount);
-            s_Data.SpriteBuffer->SetLayout({{ShaderDatatType::Float3, "a_Position"},
-                                            {ShaderDatatType::Float4, "a_Color"},
-                                            {ShaderDatatType::Float2, "a_TexCoord"},
-                                            {ShaderDatatType::Float, "a_TexIndex"}
-
-            });
-
-            s_Data.SpriteVertices = new SpriteVertex[s_Data.QuadVertexCount * s_Data.MaxSpriteCount];
-            s_Data.SpriteVertexPositions[0] = {-0.5f, -0.5f, 0.0f};
-            s_Data.SpriteVertexPositions[1] = {0.5f, -0.5f, 0.0f};
-            s_Data.SpriteVertexPositions[2] = {0.5f, 0.5f, 0.0f};
-            s_Data.SpriteVertexPositions[3] = {-0.5f, 0.5f, 0.0f};
-
-            // 顶点数据，围成一个矩形
-            uint32_t *spriteIndices = new uint32_t[s_Data.MaxQuadIndices * s_Data.MaxSpriteCount];
-            uint32_t offset = 0;
-
-            for (int i = 0; i < s_Data.MaxSpriteCount * s_Data.MaxQuadIndices; i += 6)
-            {
-                spriteIndices[i + 0] = offset + 0;
-                spriteIndices[i + 1] = offset + 1;
-                spriteIndices[i + 2] = offset + 2;
-
-                spriteIndices[i + 3] = offset + 2;
-                spriteIndices[i + 4] = offset + 3;
-                spriteIndices[i + 5] = offset + 0;
-                offset += 4;
-            }
-
-            Ref<IndexBuffer> spriteIndexBuffer = IndexBuffer::Create(spriteIndices, s_Data.MaxSpriteCount * 6);
-            s_Data.SpriteVertexArray->SetIndexBuffer(spriteIndexBuffer);
-            delete[] spriteIndices;
-
-            s_Data.SpriteShader = Shader::Create("Sprite", "BambooAssets/Shaders/sprite.vert", "BambooAssets/Shaders/sprite.frag");
-            s_Data.SpriteVertexArray->AddVertexBuffer(s_Data.SpriteBuffer);
-
             s_Data.CameraUniformBuffer = UniformBuffer::Create(sizeof(Renderer2DData::CameraData), 0);
-            // 白色纹理：作为"没有贴图"时的默认纹理，槽位固定为 0
-            s_Data.WhiteTexture = Texture2D::Create(TextureSpecification());
-            uint32_t whiteTextureData = 0xffffffff;
-            s_Data.WhiteTexture->SetData(&whiteTextureData, sizeof(uint32_t));
 
-            s_Data.TextureSlotMap[s_Data.WhiteTexture] = 0;
+            // 精灵批次自己管理顶点/索引缓冲与纹理槽表，
+            // 所以这里不再需要 new[] 顶点数组、手写索引、以及手动 delete。
+            s_Data.spriteBatch.Init(s_Data.MaxSpriteCount);
+            s_Data.spriteBatch.BeginBatch(); // 初始化槽表（Init 只建缓冲，不开启批次）
+
+            // 白纹理不需要在这里创建：它由资源层持有，
+            // 绑定时以"无效句柄"向 ITextureSource 借即可。渲染器不持有任何纹理对象。
         }
     }
 
@@ -285,19 +245,11 @@ namespace Bamboo
         s_Data.TriangleVerticesPtr = s_Data.TriangleVertices;
         // s_Data.triangleBatch.BeginBatch();
 
-        // s_Data.QuadIndexCount = 0;
-        // s_Data.QuadVerticesPtr = s_Data.QuadVertices;
         s_Data.quadBatch.BeginBatch();
 
-        s_Data.SpriteCount = 0;
-        s_Data.SpriteIndexCount = 0;
-        s_Data.SpriteVerticesPtr = s_Data.SpriteVertices;
-
-        s_Data.TextureSlotIndex = 1;
-
-        // 这里 设置成白色纹理
-        s_Data.TextureSlotMap.clear();
-        s_Data.TextureSlotMap[s_Data.WhiteTexture] = 0;
+        // 精灵批次的槽表在这里按"批次"重置（只保留槽 0 的白纹理），
+        // 不再由 Renderer2D 维护一份跨批次累积的槽表。
+        s_Data.spriteBatch.BeginBatch();
 
         s_Data.Stats.DrawCalls = 0;
     }
@@ -337,23 +289,24 @@ namespace Bamboo
         // }
         s_Data.quadBatch.Flush(s_Data.BatchStats);
 
-        if (s_Data.SpriteIndexCount > 0)
+        // 精灵批次：绑定纹理是**渲染器**的责任（批次只暴露"用了哪些槽、每个槽是哪个句柄"）。
+        // 顺序必须是"先绑、后画"。
+        // 绑定走 Texture::Bind() —— 唯一的绑定位：渲染器只借用纹理对象（不持有、
+        // 不参与引用计数），GPU 调用仍由后端实现负责。
+        if (!s_Data.spriteBatch.IsEmpty() && s_Data.TextureSource)
         {
-            // 计算数据大小 使用距离指针距离 * 数据大小
-            uint32_t dataSize = std::distance(s_Data.SpriteVertices, s_Data.SpriteVerticesPtr) * sizeof(*s_Data.SpriteVertices);
-            s_Data.SpriteBuffer->SetData(s_Data.SpriteVertices, dataSize);
-
-            // 按槽位绑定本批用到的所有纹理
-            for (auto texture : s_Data.TextureSlotMap)
+            for (uint32_t slot = 0; slot < s_Data.spriteBatch.UsedSlotCount(); ++slot)
             {
-                texture.first->Bind(texture.second);
+                // GetTexture(无效句柄) 会返回白纹理，所以"没有贴图"不需要额外分支
+                Texture *texture = s_Data.TextureSource->GetTexture(s_Data.spriteBatch.GetSlotHandle(slot));
+                if (texture)
+                {
+                    texture->Bind(slot);
+                }
             }
-
-            s_Data.SpriteVertexArray->Bind();
-            s_Data.SpriteShader->Bind();
-            RendererCommand::DrawIndexed(s_Data.SpriteVertexArray, s_Data.SpriteIndexCount);
-            s_Data.Stats.DrawCalls++;
         }
+
+        s_Data.spriteBatch.Flush(s_Data.BatchStats);
     }
 
     void Renderer2D::DrawTriangle(const Vector3 &position, const Color &color)
@@ -401,72 +354,43 @@ namespace Bamboo
         s_Data.quadBatch.Submit(localMatrix, color);
     }
 
+    /// 渲染层不认识 AssetManager，也不需要认识：句柄只是它转交给 ITextureSource 的键，
+    /// 真正的解析（含 GPU 上传与 memoize）在资源层完成。
     void Renderer2D::DrawSprite(const Matrix4 &localMatrix, const Color &color, AssetHandle handle)
     {
-        // 纹理坐标
-        Vector2 TexCoord[] = {
-            {0.0f, 0.0f}, // 左下
-            {1.0f, 0.0f}, // 右下
-            {1.0f, 1.0f}, // 右上
-            {0.0f, 1.0f}  // 左上
-        };
-
-        constexpr size_t spriteVertexCount = 4;
-
-        float textureIndex = 0.0f;
-        Ref<Texture2D> texture = s_Data.WhiteTexture;
-        // 纹理无效时，使用白纹理
-        if (handle.IsValid())
+        // 逐批次容量保护：满了先绘制当前批次再继续。
+        // 必须在 Submit 之前判断 —— 越界写顶点数组是未定义行为，不是"被截断"。
+        if (s_Data.spriteBatch.IsFull())
         {
-            // texture =
+            NextBatch();
         }
 
-        // 查这个纹理已经分配到的槽位（0 = 白纹理）
-        if (s_Data.TextureSlotMap.find(texture) != s_Data.TextureSlotMap.end())
-        {
-            textureIndex = (float)s_Data.TextureSlotMap[texture];
-        }
-
-        if (textureIndex == 0.0f && texture != s_Data.WhiteTexture)
-        {
-            if (s_Data.TextureSlotIndex >= s_Data.MaxTextureSlots)
-            {
-                NextBatch();
-            }
-
-            textureIndex = (float)s_Data.TextureSlotIndex;
-            s_Data.TextureSlotMap[texture] = s_Data.TextureSlotIndex;
-            s_Data.TextureSlotIndex++;
-        }
-
-        for (int i = 0; i < spriteVertexCount; i++)
-        {
-            s_Data.SpriteVerticesPtr->Position = localMatrix * Vector4(s_Data.SpriteVertexPositions[i]);
-
-            s_Data.SpriteVerticesPtr->Color = color;
-            s_Data.SpriteVerticesPtr->TexCoord = TexCoord[i];
-            s_Data.SpriteVerticesPtr->TexIndex = textureIndex;
-            s_Data.SpriteVerticesPtr++;
-        }
-
-        s_Data.SpriteIndexCount += 6;
-        s_Data.SpriteCount++;
+        // 无效句柄表示"没有贴图"，批次会落到槽 0（白纹理），这里不需要分支
+        s_Data.spriteBatch.Submit(localMatrix, color, SpriteBatch::kFullUV, handle);
     }
 
-    void Renderer2D::DrawSprite(const Matrix4 &localMatrix, const Color &color, const std::array<Vector2, 4> &uv, AssetHandle handle)
+    void Renderer2D::DrawSprite(const Matrix4 &localMatrix, const Color &color,
+                                const std::array<Vector2, 4> &uv, AssetHandle handle)
     {
-        
+        if (s_Data.spriteBatch.IsFull())
+        {
+            NextBatch();
+        }
+
+        s_Data.spriteBatch.Submit(localMatrix, color, uv, handle);
     }
 
     void Renderer2D::Shutdown()
     {
+        // 三角形仍走老的裸指针路径，需要手动释放；
+        // 四边形与精灵已改为批次自管（vector + Ref），由 RAII 释放，不再 delete。
         delete[] s_Data.TriangleVertices;
-        // delete[] s_Data.QuadVertices;
-        delete[] s_Data.SpriteVertices;
-    }
+        s_Data.TriangleVertices = nullptr;
+        s_Data.TriangleVerticesPtr = nullptr;
 
-    Ref<Texture2D> Renderer2D::GetNormalTexture()
-    {
-        return s_Data.WhiteTexture;
+        s_Data.quadBatch.ShutDown();
+        s_Data.spriteBatch.ShutDown();
+        // 纹理对象不归渲染器所有，这里只断开来源，不释放
+        s_Data.TextureSource = nullptr;
     }
 }

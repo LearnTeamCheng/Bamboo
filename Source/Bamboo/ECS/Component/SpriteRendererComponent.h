@@ -1,4 +1,6 @@
 #pragma once
+#include <array>
+
 #include "../Bamboo/Math/Color.h"
 #include "../Bamboo/Math/Vector2.h"
 #include "../Bamboo/Graphics/Texture.h"
@@ -19,7 +21,9 @@ namespace Bamboo
         float opacity{1.0f};
         /// @brief 是否可见
         bool visible{true};
-        Vector2 uv[4];
+        /// @brief 图集 UV（左下、右下、右上、左上）。
+        /// 全零 = 未设置 → 渲染时当作整张图使用，所以画普通精灵不必填这里。
+        std::array<Vector2, 4> uv{};
 
         SpriteRendererComponent() = default;
         SpriteRendererComponent(const SpriteRendererComponent &) = default;

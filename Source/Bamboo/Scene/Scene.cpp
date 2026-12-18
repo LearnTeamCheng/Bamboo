@@ -33,7 +33,8 @@ namespace Bamboo
     void Scene::Update(float deltaTime)
     {
         // 顺序 logic Trasnform  Physics   Renderer
-        SystemContext context{ m_World};
+        // assetManager 可为空：不解析资源的系统不关心它
+        SystemContext context{ m_World, m_AssetManager };
         m_SystemRegistry.Update(context, deltaTime);
     }
 

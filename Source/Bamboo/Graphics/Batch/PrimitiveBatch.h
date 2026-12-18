@@ -24,6 +24,12 @@ namespace Bamboo
         uint32_t PrimitiveCount{0};
     };
 
+    /// @brief 图元批次的公共实现（CRTP 静态多态）。
+    ///
+    /// **这里刻意没有任何虚函数**：TDerived 在编译期已知，派生类通过 CRTP 回调
+    /// （GetVertexLayout / CreateIndexBuffer / GetShader），无需运行时分发、无 vtable。
+    /// 需要额外 GPU 状态的批次（如 SpriteBatch 的纹理槽）通过提供**同名非虚方法**
+    /// 并在自己的实现里显式调用基类版本来扩展 —— 调用点是具体类型，所以依然零开销。
     template <typename TDerived, typename TVertex>
     class PrimitiveBatch
     {
@@ -90,6 +96,10 @@ namespace Bamboo
     protected:
         PrimitiveData m_BatchData;
 
+        /// @brief 取下一个图元的顶点写入位置。
+        ///
+        /// 调用方必须先确认 !IsFull()：超出 maxCount 会越过 vector 的 capacity 写入，
+        /// 那是未定义行为（不是"被截断"）。
         TVertex *AllocVertex() { return m_Vertices.data() + m_WrittenVertices; }
 
         void Commit()

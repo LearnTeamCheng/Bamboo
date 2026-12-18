@@ -27,8 +27,17 @@ namespace Bamboo
         m_SceneManager = CreateScope<SceneManager>();
         m_AssetManager = CreateScope<AssetManager>();
 
-        Renderer2D::Init();
+        // 顺序要紧：AssetManager 必须先创建（它持有白纹理），再把它作为
+        // ITextureSource 注入渲染器 —— 渲染层因此能解析纹理但不必依赖 AssetManager。
+        Renderer2D::Init(m_AssetManager.get());
         Renderer::Init();
+
+        // 把资源管理器注入当前场景。系统通过 SystemContext 拿到它来解析资源句柄
+        // （组件存的是可序列化的 AssetHandle，绘制前要解析成纹理 id）。
+        if (auto scene = m_SceneManager->GetActiveScene())
+        {
+            scene->SetAssetManager(m_AssetManager.get());
+        }
     }
 
     Application::~Application()
