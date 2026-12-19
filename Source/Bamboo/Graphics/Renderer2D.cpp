@@ -18,6 +18,7 @@
 #include "../Bamboo/Game/Application.h"
 
 #include <array>
+#include <utility>
 
 namespace Bamboo
 {
@@ -76,6 +77,8 @@ namespace Bamboo
         TriangleVertex *TriangleVertices = nullptr;
         TriangleVertex *TriangleVerticesPtr = nullptr;
         uint32_t TriangleIndexCount = 0;
+        /// 旧裸数组三角形路径的容量计数（与 TriangleIndexCount 同步，供 100/101 边界判定）
+        PrimitiveBatchCounter TriangleCounter;
 
         // TriangleBatch triangleBatch;
 
@@ -120,13 +123,22 @@ namespace Bamboo
         Renderer2D::Statistics Stats;
 
         BatchStatistics BatchStats;
+
+        /// 无窗口/GL 测试模式：Flush 只记录批次快照，不提交 GPU。
+        bool Headless{false};
+        Renderer2D::BatchObserver OnBatchFlushed;
     };
+
+    static_assert(Renderer2D::RecordedTextureSlotCount == SpriteBatch::kMaxTextureSlots,
+                  "BatchRecord 的槽表长度必须与 SpriteBatch 的纹理槽数量一致");
 
     static Renderer2DData s_Data;
 
     void Renderer2D::Init(ITextureSource *textureSource)
     {
         s_Data.TextureSource = textureSource;
+        s_Data.Headless = false;
+        s_Data.OnBatchFlushed = nullptr;
 
         // Triangle
         {
@@ -222,6 +234,34 @@ namespace Bamboo
         }
     }
 
+    void Renderer2D::InitHeadless(BatchObserver observer)
+    {
+        // 允许在同一个测试进程里反复初始化：先释放上一次的 CPU 存储/状态。
+        Shutdown();
+
+        s_Data.Headless = true;
+        s_Data.OnBatchFlushed = std::move(observer);
+        s_Data.TextureSource = nullptr;
+
+        // 与 Init 的三角形 CPU 路径一致，但不创建 VAO/VBO/Shader。
+        s_Data.TriangleVertexPositions[0] = {-0.5f, -0.5f, 0.0f};
+        s_Data.TriangleVertexPositions[1] = {0.5f, -0.5f, 0.0f};
+        s_Data.TriangleVertexPositions[2] = {0.0f, 0.5f, 0.0f};
+        s_Data.TriangleVertices = new TriangleVertex[3 * s_Data.MaxTriangles];
+        s_Data.TriangleVerticesPtr = s_Data.TriangleVertices;
+        s_Data.TriangleIndexCount = 0;
+        s_Data.TriangleCounter.BeginBatch();
+
+        // 与 Init 的 Quad/Sprite 路径一致，只分配 CPU 顶点存储（batch 容量仍为 100）。
+        s_Data.quadBatch.InitStorage(100);
+        s_Data.quadBatch.BeginBatch();
+        s_Data.spriteBatch.InitStorage(s_Data.MaxSpriteCount);
+        s_Data.spriteBatch.BeginBatch();
+
+        s_Data.Stats = {};
+        s_Data.BatchStats = {};
+    }
+
     void Renderer2D::BeginScene()
     {
         StartBatch();
@@ -243,6 +283,7 @@ namespace Bamboo
     {
         s_Data.TriangleIndexCount = 0;
         s_Data.TriangleVerticesPtr = s_Data.TriangleVertices;
+        s_Data.TriangleCounter.BeginBatch();
         // s_Data.triangleBatch.BeginBatch();
 
         s_Data.quadBatch.BeginBatch();
@@ -262,6 +303,31 @@ namespace Bamboo
 
     void Renderer2D::Flush()
     {
+        if (s_Data.Headless)
+        {
+            BatchRecord record;
+            record.TriangleCount = s_Data.TriangleCounter.Count();
+            record.QuadCount = s_Data.quadBatch.PrimitiveCount();
+            record.SpriteCount = s_Data.spriteBatch.PrimitiveCount();
+            if (record.SpriteCount > 0)
+            {
+                record.SpriteSlotCount = s_Data.spriteBatch.UsedSlotCount();
+                for (uint32_t slot = 0; slot < record.SpriteSlotCount; ++slot)
+                {
+                    record.SpriteSlotHandles[slot] = s_Data.spriteBatch.GetSlotHandle(slot);
+                }
+                const auto *spriteVertices = s_Data.spriteBatch.SubmittedVertices();
+                record.LastSpriteTexIndex =
+                    spriteVertices[s_Data.spriteBatch.SubmittedVertexCount() - 1].texIndex;
+            }
+            if ((record.TriangleCount + record.QuadCount + record.SpriteCount) > 0 &&
+                s_Data.OnBatchFlushed)
+            {
+                s_Data.OnBatchFlushed(record);
+            }
+            return;
+        }
+
         if (s_Data.TriangleIndexCount > 0)
         {
             uint32_t dataSize = std::distance(s_Data.TriangleVertices, s_Data.TriangleVerticesPtr) * sizeof(*s_Data.TriangleVertices);
@@ -322,6 +388,18 @@ namespace Bamboo
         float scale = 0.5f;
         Matrix3 m3 = Matrix3::Scale(scale, scale, scale);
 
+        // 旧裸数组路径每批最多 MaxTriangles 个三角形；在第 101 个写入前先结束当前批。
+        if (s_Data.TriangleCounter.IsFull(s_Data.MaxTriangles))
+        {
+            NextBatch();
+        }
+        BAMBOO_ASSERT(!s_Data.TriangleCounter.IsFull(s_Data.MaxTriangles),
+                      "Triangle batch is full —— Renderer2D::DrawTriangle 应在提交前换批");
+        BAMBOO_ASSERT(s_Data.TriangleVertices != nullptr &&
+                          s_Data.TriangleVerticesPtr ==
+                              s_Data.TriangleVertices + s_Data.TriangleCounter.Count() * 3,
+                      "Triangle vertex storage is not initialized or cursor is out of sync");
+
         for (int i = 0; i < 3; i++)
         {
             s_Data.TriangleVerticesPtr->position = m3 * s_Data.TriangleVertexPositions[i];
@@ -329,6 +407,7 @@ namespace Bamboo
             s_Data.TriangleVerticesPtr++;
         }
         s_Data.TriangleIndexCount += 3;
+        s_Data.TriangleCounter.Commit(s_Data.MaxTriangles);
         // s_Data.triangleBatch.Submit(localMatrix,color);
     }
 
@@ -339,18 +418,28 @@ namespace Bamboo
         // 反过来 Scale(s) * Translate(p) 会把平移量也乘上缩放，位置就错了。
         Matrix4 localMatrix = Matrix4::Translate(Vector3(position.x, position.y, 0.0f)) *
                               Matrix4::Scale(Vector3(size.x, size.y, 1.0f));
-        s_Data.quadBatch.Submit(localMatrix, color);
+        SubmitQuad(localMatrix, color);
     }
 
     void Renderer2D::DrawQuad(const Vector3 &position, const Vector2 &size, const Color &color)
     {
         Matrix4 localMatrix = Matrix4::Translate(position) *
                               Matrix4::Scale(Vector3(size.x, size.y, 1.0f));
-        s_Data.quadBatch.Submit(localMatrix, color);
+        SubmitQuad(localMatrix, color);
     }
 
     void Renderer2D::DrawQuad(const Matrix4 &localMatrix, const Color &color)
     {
+        SubmitQuad(localMatrix, color);
+    }
+
+    void Renderer2D::SubmitQuad(const Matrix4 &localMatrix, const Color &color)
+    {
+        // 三个 DrawQuad 重载共用：第 101 个 quad 在写入前先 Flush 当前批并开新批。
+        if (s_Data.quadBatch.IsFull())
+        {
+            NextBatch();
+        }
         s_Data.quadBatch.Submit(localMatrix, color);
     }
 
@@ -358,21 +447,21 @@ namespace Bamboo
     /// 真正的解析（含 GPU 上传与 memoize）在资源层完成。
     void Renderer2D::DrawSprite(const Matrix4 &localMatrix, const Color &color, AssetHandle handle)
     {
-        // 逐批次容量保护：满了先绘制当前批次再继续。
-        // 必须在 Submit 之前判断 —— 越界写顶点数组是未定义行为，不是"被截断"。
-        if (s_Data.spriteBatch.IsFull())
-        {
-            NextBatch();
-        }
-
-        // 无效句柄表示"没有贴图"，批次会落到槽 0（白纹理），这里不需要分支
-        s_Data.spriteBatch.Submit(localMatrix, color, SpriteBatch::kFullUV, handle);
+        SubmitSprite(localMatrix, color, SpriteBatch::kFullUV, handle);
     }
 
     void Renderer2D::DrawSprite(const Matrix4 &localMatrix, const Color &color,
                                 const std::array<Vector2, 4> &uv, AssetHandle handle)
     {
-        if (s_Data.spriteBatch.IsFull())
+        SubmitSprite(localMatrix, color, uv, handle);
+    }
+
+    void Renderer2D::SubmitSprite(const Matrix4 &localMatrix, const Color &color,
+                                  const std::array<Vector2, 4> &uv, AssetHandle handle)
+    {
+        // 两个 DrawSprite 重载共用：图元容量满，或有效新 handle 需要新纹理槽且槽已满时，
+        // 都在写入前结束当前批；已有槽的 handle 与无效 handle（白槽）不会因槽满误换批。
+        if (s_Data.spriteBatch.NeedsNewBatchFor(handle))
         {
             NextBatch();
         }
@@ -392,5 +481,7 @@ namespace Bamboo
         s_Data.spriteBatch.ShutDown();
         // 纹理对象不归渲染器所有，这里只断开来源，不释放
         s_Data.TextureSource = nullptr;
+        s_Data.OnBatchFlushed = nullptr;
+        s_Data.Headless = false;
     }
 }

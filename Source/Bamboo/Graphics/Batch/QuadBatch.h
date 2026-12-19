@@ -59,6 +59,8 @@ namespace Bamboo
 
         void Submit(const Matrix4 &transform, const Color &color)
         {
+            BAMBOO_ASSERT(!IsFull(),
+                          "QuadBatch is full —— Renderer2D::DrawQuad 应在提交前换批");
             QuadVertexLayout *v = AllocVertex();
             for (int i = 0; i < 4; ++i)
             {
