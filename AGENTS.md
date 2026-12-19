@@ -13,7 +13,7 @@ cmake --build build --config Debug
 
 - 产物在 `Source/build/bin/Debug/`（`Sandbox.exe`、`Editor.exe`、`BambooTests.exe`）和 `Source/build/lib/Debug/`。
 - 测试用 GoogleTest，位于 `Source/Tests/`；`Tests/CMakeLists.txt` 用 `FetchContent` 下载 v1.17.0，不是 vendored 依赖。运行 `Source/build/bin/Debug/BambooTests.exe` 或 `ctest --test-dir Source/build -C Debug --output-on-failure`。
-- **当前核对的基线不是全绿**：共 18 条，17 过 1 失败，失败为 `BWeakPtrTest.Expired`；测试只覆盖 Core 的引用计数/反射/UUID。只有实际跑过才能声称测试通过。
+- **当前核对的基线全绿**：共 18 条全部通过，但测试只覆盖 Core 的引用计数/反射/UUID，没有渲染/资源/ECS 回归。只有实际跑过才能声称测试通过。
 - `Source/build/` 被忽略，不入库。若链接报 `LNK1168`，先确认 `Sandbox`/`Editor` 进程已退出，别运行旧 exe 当作新结果。
 - 当前没有 `/W4`、lint、格式化、CI 或 Release 验证门禁。不要把 Debug 构建成功说成“项目全部正常”。
 
@@ -50,7 +50,7 @@ cmake --build build --config Debug
 
 1. 先封住渲染批次的内存安全边界并让断言真正生效，加边界回归测试。
 2. 用最小 C++ 纵向切片把 Breakout 做成一局可玩（球、AABB 碰撞、砖块消除、胜负重开、帧时间上限、坐标/球拍位置），之后立即做最小 C# 宿主加载/Update/热重载/卸载 spike。
-3. 修绿测试、整理半成品（自研引用计数、反射、未接线材质/三角形批次）与未提交实验；不要继续横向铺新抽象。
+3. 保持测试全绿，整理半成品（自研引用计数、反射、未接线材质/三角形批次）；不要继续横向铺新抽象。
 4. 次优：稳定资源 `.meta` 身份/失败语义/卸载；补 ECS Init、相机选择与确定性排序；加 CI。
 
 完整风险与验收见 [docs/README.md](docs/README.md)。旧文档已删除；源码注释中残留的 `P0-x/P1-x` 等是历史编号，不是当前权威索引。

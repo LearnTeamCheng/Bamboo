@@ -161,10 +161,20 @@ TEST(BWeakPtrTest,MulitipleWeakRef)
 TEST(BWeakPtrTest,Expired)
 {
     Bamboo::BWeakPtr<Bamboo::TestObject2> weakRef1;
-    auto ref = Bamboo::CreateBRef<Bamboo::TestObject2>();
-    weakRef1 = ref;
-
     Bamboo::BWeakPtr<Bamboo::TestObject2> weakRef2;
-    weakRef2 = weakRef1;
-    EXPECT_EQ(weakRef1.Expired(), true);
+    {
+        auto ref = Bamboo::CreateBRef<Bamboo::TestObject2>();
+        weakRef1 = ref;
+        weakRef2 = weakRef1;
+
+        EXPECT_FALSE(weakRef1.Expired());
+        EXPECT_FALSE(weakRef2.Expired());
+        EXPECT_TRUE(weakRef1.Lock());
+        EXPECT_TRUE(weakRef2.Lock());
+    }
+
+    EXPECT_TRUE(weakRef1.Expired());
+    EXPECT_TRUE(weakRef2.Expired());
+    EXPECT_FALSE(weakRef1.Lock());
+    EXPECT_FALSE(weakRef2.Lock());
 }
