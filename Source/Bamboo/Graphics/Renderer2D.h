@@ -57,5 +57,8 @@ namespace Bamboo
         static void StartBatch();
         static void NextBatch();
         static void Flush();
+        static void SubmitQuad(const Matrix4 &localMatrix, const Color &color);
+        static void SubmitSprite(const Matrix4 &localMatrix, const Color &color,
+                                 const std::array<Vector2, 4> &uv, AssetHandle handle);
     };
 };

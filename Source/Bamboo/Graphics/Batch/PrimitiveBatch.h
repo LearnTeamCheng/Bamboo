@@ -1,11 +1,11 @@
 #pragma once
 #include <cstdint>
 #include <vector>
-#include "VertexArray.h"
-#include "../Bamboo/Graphics/VertexArray.h"
-#include "Shader.h"
-#include "../Bamboo/Core/Ref.h"
-#include "../Bamboo/Graphics/RendererCommand.h"
+#include "BatchState.h"
+#include "../VertexArray.h"
+#include "../Shader.h"
+#include "../../Core/Ref.h"
+#include "../RendererCommand.h"
 
 namespace Bamboo
 {
@@ -38,8 +38,7 @@ namespace Bamboo
 
         void Init(uint32_t maxCount)
         {
-            m_BatchData.maxCount = maxCount;
-            m_Vertices.resize(maxCount * m_BatchData.vertsPerPrimitive);
+            InitStorage(maxCount);
 
             auto *self = static_cast<TDerived *>(this);
 
@@ -52,11 +51,23 @@ namespace Bamboo
             m_Shader = self->GetShader();
         }
 
+        /// @brief 只设置容量并分配 CPU 顶点存储，不创建任何 GPU 资源。
+        ///
+        /// Init() 会先调用这里；无窗口/GL 的回归测试可直接用它驱动真实的 Submit 路径。
+        void InitStorage(uint32_t maxCount)
+        {
+            m_BatchData.maxCount = maxCount;
+            m_Vertices.resize(static_cast<size_t>(maxCount) * m_BatchData.vertsPerPrimitive);
+            m_WrittenVertices = 0;
+            m_IndexCount = 0;
+            m_Counter.BeginBatch();
+        }
+
         void BeginBatch()
         {
             m_WrittenVertices = 0;
             m_IndexCount = 0;
-            m_CurrentBatchCount = 0;
+            m_Counter.BeginBatch();
         }
 
         void Flush(BatchStatistics &stats)
@@ -83,30 +94,47 @@ namespace Bamboo
             m_Vertices.shrink_to_fit();
             m_WrittenVertices = 0;
             m_IndexCount = 0;
-            m_CurrentBatchCount = 0;
+            m_Counter.BeginBatch();
         }
 
         bool IsEmpty() const { return m_IndexCount == 0; }
-        bool IsFull() const { return m_CurrentBatchCount >= m_BatchData.maxCount; }
+        bool IsFull() const { return m_Counter.IsFull(m_BatchData.maxCount); }
         uint32_t PrimitiveCount() const
         {
             return m_IndexCount / m_BatchData.indicesPerPrimitive;
         }
+
+        /// @brief 当前批次已写入的只读 CPU 顶点；未 Init/InitStorage 时为空。
+        const TVertex *SubmittedVertices() const { return m_Vertices.data(); }
+        uint32_t SubmittedVertexCount() const { return m_WrittenVertices; }
 
     protected:
         PrimitiveData m_BatchData;
 
         /// @brief 取下一个图元的顶点写入位置。
         ///
-        /// 调用方必须先确认 !IsFull()：超出 maxCount 会越过 vector 的 capacity 写入，
-        /// 那是未定义行为（不是"被截断"）。
-        TVertex *AllocVertex() { return m_Vertices.data() + m_WrittenVertices; }
+        /// 调用方必须先确认 !IsFull()；这里仍会断言兜底，防止绕过上层检查后越界写。
+        TVertex *AllocVertex()
+        {
+            BAMBOO_ASSERT(!IsFull(),
+                          "PrimitiveBatch is full —— 必须在提交前换批");
+            BAMBOO_ASSERT(static_cast<size_t>(m_WrittenVertices) + m_BatchData.vertsPerPrimitive <= m_Vertices.size(),
+                          "PrimitiveBatch CPU vertex storage is not initialized or too small");
+            return m_Vertices.data() + m_WrittenVertices;
+        }
 
         void Commit()
         {
+            BAMBOO_ASSERT(!IsFull(), "PrimitiveBatch::Commit called while full");
+            BAMBOO_ASSERT(static_cast<size_t>(m_WrittenVertices) + m_BatchData.vertsPerPrimitive <= m_Vertices.size(),
+                          "PrimitiveBatch vertex storage overflow");
+            BAMBOO_ASSERT(static_cast<uint64_t>(m_IndexCount) + m_BatchData.indicesPerPrimitive <=
+                              static_cast<uint64_t>(m_BatchData.maxCount) * m_BatchData.indicesPerPrimitive,
+                          "PrimitiveBatch index capacity exceeded");
+
             m_WrittenVertices += m_BatchData.vertsPerPrimitive;
             m_IndexCount += m_BatchData.indicesPerPrimitive;
-            m_CurrentBatchCount += 1;
+            m_Counter.Commit(m_BatchData.maxCount);
         }
 
     private:
@@ -117,6 +145,6 @@ namespace Bamboo
 
         uint32_t m_WrittenVertices{0};
         uint32_t m_IndexCount{0};
-        uint32_t m_CurrentBatchCount{0};
+        PrimitiveBatchCounter m_Counter;
     };
 }

@@ -1,7 +1,8 @@
 #pragma once
 #include "PrimitiveBatch.h"
+#include "BatchState.h"
 #include "../../Assets/AssetHandle.h"
-#include "../Core/Assert.h"
+#include "../../Core/Assert.h"
 
 #include <array>
 
@@ -34,9 +35,9 @@ namespace Bamboo
     {
     public:
         /// 与 sprite.frag 里 sampler2D textureSampler[32] 的数组长度保持一致
-        static constexpr uint32_t kMaxTextureSlots = 32;
+        static constexpr uint32_t kMaxTextureSlots = SpriteSlotTable::kMaxTextureSlots;
         /// 槽 0 保留给白纹理（"没有贴图"）
-        static constexpr uint32_t kWhiteSlot = 0;
+        static constexpr uint32_t kWhiteSlot = SpriteSlotTable::kWhiteSlot;
 
         /// 整张图的 UV，顺序与 kBasePositions 一致（左下、右下、右上、左上）
         static constexpr std::array<Vector2, 4> kFullUV = {
@@ -117,11 +118,14 @@ namespace Bamboo
                                   "BambooAssets/Shaders/sprite.frag");
         }
 
-        /// @brief 纹理槽是否已满 —— 满了必须换批次，否则会超过 shader 的 sampler 数组长度
-        bool IsTextureSlotsFull() const { return m_UsedSlots >= kMaxTextureSlots; }
+        /// @brief 本批 32 个纹理槽是否已全部占用（白槽 + 31 张有效纹理）
+        ///
+        /// 注意：槽满本身不一定需要换批。句柄已在本批槽表中时可以复用，无效句柄用白槽；
+        /// 提交前请用 NeedsNewBatchFor(handle) 判断。
+        bool IsTextureSlotsFull() const { return m_Slots.UsedSlotCount() >= kMaxTextureSlots; }
 
         /// @brief 当前用了几个槽（1 = 只有槽 0 的白纹理）
-        uint32_t UsedSlotCount() const { return m_UsedSlots; }
+        uint32_t UsedSlotCount() const { return m_Slots.UsedSlotCount(); }
 
         /// @brief 槽号 → 资源句柄（渲染器用它向资源层借纹理来绑定）
         ///
@@ -129,8 +133,15 @@ namespace Bamboo
         /// （可序列化、可哈希）。这样全流程只有一种键，不需要再做 id 映射或类型转换。
         const AssetHandle &GetSlotHandle(uint32_t slot) const
         {
-            static const AssetHandle kInvalid{};
-            return slot < m_SlotHandles.size() ? m_SlotHandles[slot] : kInvalid;
+            return m_Slots.GetSlotHandle(slot);
+        }
+
+        /// @brief 提交前是否需要先 NextBatch：图元容量已满，或需要一个新的纹理槽。
+        ///
+        /// 已在本批槽表中的句柄复用原槽，无效句柄落白槽；这两种情况不会仅因槽满而换批。
+        bool NeedsNewBatchFor(const AssetHandle &handle) const
+        {
+            return IsFull() || m_Slots.RequiresNewBatch(handle);
         }
 
         /// @brief 提交一个精灵。
@@ -144,18 +155,15 @@ namespace Bamboo
                     const std::array<Vector2, 4> &uv = kFullUV,
                     AssetHandle handle = {})
         {
-            // 调用方必须在提交前确认 !IsFull()：这里只能断言，Release 下越界写是未定义行为
+            // 调用方必须在提交前确认 NeedsNewBatchFor(handle) 为 false；这里断言兜底。
             BAMBOO_ASSERT(!IsFull(), "SpriteBatch is full —— Renderer2D 应在提交前换批次");
 
             uint32_t slot = kWhiteSlot;
-            if (handle.IsValid())
+            if (!m_Slots.GetOrAllocate(handle, slot))
             {
-                BAMBOO_ASSERT(!IsTextureSlotsFull(),
-                              "SpriteBatch texture slots are full (32) —— 应在提交前换批次");
-                if (!GetOrAllocateSlot(handle, slot))
-                {
-                    slot = kWhiteSlot; // 槽满时退回白纹理，避免写出 sampler 数组范围
-                }
+                BAMBOO_ASSERT(false,
+                              "SpriteBatch texture slots are full (32) —— 新纹理应在提交前换批次");
+                slot = kWhiteSlot;
             }
 
             const std::array<Vector2, 4> &coords = IsUvSet(uv) ? uv : kFullUV;
@@ -186,31 +194,7 @@ namespace Bamboo
         /// @brief 清空槽表：槽 0 归白纹理（由渲染器绑定时填），其余空出
         void ResetSlots()
         {
-            m_SlotHandles.assign(kMaxTextureSlots, AssetHandle{});
-            m_UsedSlots = 1;
-        }
-
-        /// @brief 取句柄对应的槽号，没有就分配一个。返回 false 表示槽已满。
-        bool GetOrAllocateSlot(const AssetHandle &handle, uint32_t &outSlot)
-        {
-            // 线性查找：槽最多 32 个，比哈希表更快且无堆分配。
-            for (uint32_t slot = kWhiteSlot + 1; slot < m_UsedSlots; ++slot)
-            {
-                if (m_SlotHandles[slot] == handle)
-                {
-                    outSlot = slot;
-                    return true;
-                }
-            }
-
-            if (m_UsedSlots >= kMaxTextureSlots)
-            {
-                return false;
-            }
-
-            outSlot = m_UsedSlots++;
-            m_SlotHandles[outSlot] = handle;
-            return true;
+            m_Slots.Reset();
         }
 
         static constexpr Vector3 kBasePositions[] = {
@@ -222,7 +206,6 @@ namespace Bamboo
         };
 
         /// 槽位表：槽号 → 资源句柄。只在"当前批次"内有效。**不持有纹理对象。**
-        std::vector<AssetHandle> m_SlotHandles;
-        uint32_t m_UsedSlots{0};
+        SpriteSlotTable m_Slots;
     };
 };

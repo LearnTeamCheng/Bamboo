@@ -76,6 +76,8 @@ namespace Bamboo
         TriangleVertex *TriangleVertices = nullptr;
         TriangleVertex *TriangleVerticesPtr = nullptr;
         uint32_t TriangleIndexCount = 0;
+        /// 旧裸数组三角形路径的容量计数（与 TriangleIndexCount 同步，供 100/101 边界判定）
+        PrimitiveBatchCounter TriangleCounter;
 
         // TriangleBatch triangleBatch;
 
@@ -243,6 +245,7 @@ namespace Bamboo
     {
         s_Data.TriangleIndexCount = 0;
         s_Data.TriangleVerticesPtr = s_Data.TriangleVertices;
+        s_Data.TriangleCounter.BeginBatch();
         // s_Data.triangleBatch.BeginBatch();
 
         s_Data.quadBatch.BeginBatch();
@@ -322,6 +325,18 @@ namespace Bamboo
         float scale = 0.5f;
         Matrix3 m3 = Matrix3::Scale(scale, scale, scale);
 
+        // 旧裸数组路径每批最多 MaxTriangles 个三角形；在第 101 个写入前先结束当前批。
+        if (s_Data.TriangleCounter.IsFull(s_Data.MaxTriangles))
+        {
+            NextBatch();
+        }
+        BAMBOO_ASSERT(!s_Data.TriangleCounter.IsFull(s_Data.MaxTriangles),
+                      "Triangle batch is full —— Renderer2D::DrawTriangle 应在提交前换批");
+        BAMBOO_ASSERT(s_Data.TriangleVertices != nullptr &&
+                          s_Data.TriangleVerticesPtr ==
+                              s_Data.TriangleVertices + s_Data.TriangleCounter.Count() * 3,
+                      "Triangle vertex storage is not initialized or cursor is out of sync");
+
         for (int i = 0; i < 3; i++)
         {
             s_Data.TriangleVerticesPtr->position = m3 * s_Data.TriangleVertexPositions[i];
@@ -329,6 +344,7 @@ namespace Bamboo
             s_Data.TriangleVerticesPtr++;
         }
         s_Data.TriangleIndexCount += 3;
+        s_Data.TriangleCounter.Commit(s_Data.MaxTriangles);
         // s_Data.triangleBatch.Submit(localMatrix,color);
     }
 
@@ -339,18 +355,28 @@ namespace Bamboo
         // 反过来 Scale(s) * Translate(p) 会把平移量也乘上缩放，位置就错了。
         Matrix4 localMatrix = Matrix4::Translate(Vector3(position.x, position.y, 0.0f)) *
                               Matrix4::Scale(Vector3(size.x, size.y, 1.0f));
-        s_Data.quadBatch.Submit(localMatrix, color);
+        SubmitQuad(localMatrix, color);
     }
 
     void Renderer2D::DrawQuad(const Vector3 &position, const Vector2 &size, const Color &color)
     {
         Matrix4 localMatrix = Matrix4::Translate(position) *
                               Matrix4::Scale(Vector3(size.x, size.y, 1.0f));
-        s_Data.quadBatch.Submit(localMatrix, color);
+        SubmitQuad(localMatrix, color);
     }
 
     void Renderer2D::DrawQuad(const Matrix4 &localMatrix, const Color &color)
     {
+        SubmitQuad(localMatrix, color);
+    }
+
+    void Renderer2D::SubmitQuad(const Matrix4 &localMatrix, const Color &color)
+    {
+        // 三个 DrawQuad 重载共用：第 101 个 quad 在写入前先 Flush 当前批并开新批。
+        if (s_Data.quadBatch.IsFull())
+        {
+            NextBatch();
+        }
         s_Data.quadBatch.Submit(localMatrix, color);
     }
 
@@ -358,21 +384,21 @@ namespace Bamboo
     /// 真正的解析（含 GPU 上传与 memoize）在资源层完成。
     void Renderer2D::DrawSprite(const Matrix4 &localMatrix, const Color &color, AssetHandle handle)
     {
-        // 逐批次容量保护：满了先绘制当前批次再继续。
-        // 必须在 Submit 之前判断 —— 越界写顶点数组是未定义行为，不是"被截断"。
-        if (s_Data.spriteBatch.IsFull())
-        {
-            NextBatch();
-        }
-
-        // 无效句柄表示"没有贴图"，批次会落到槽 0（白纹理），这里不需要分支
-        s_Data.spriteBatch.Submit(localMatrix, color, SpriteBatch::kFullUV, handle);
+        SubmitSprite(localMatrix, color, SpriteBatch::kFullUV, handle);
     }
 
     void Renderer2D::DrawSprite(const Matrix4 &localMatrix, const Color &color,
                                 const std::array<Vector2, 4> &uv, AssetHandle handle)
     {
-        if (s_Data.spriteBatch.IsFull())
+        SubmitSprite(localMatrix, color, uv, handle);
+    }
+
+    void Renderer2D::SubmitSprite(const Matrix4 &localMatrix, const Color &color,
+                                  const std::array<Vector2, 4> &uv, AssetHandle handle)
+    {
+        // 两个 DrawSprite 重载共用：图元容量满，或有效新 handle 需要新纹理槽且槽已满时，
+        // 都在写入前结束当前批；已有槽的 handle 与无效 handle（白槽）不会因槽满误换批。
+        if (s_Data.spriteBatch.NeedsNewBatchFor(handle))
         {
             NextBatch();
         }
