@@ -1,6 +1,6 @@
 /**
  * @file EntityValiditySelfTest.h
- * @brief 临时自检：验证 Entity 的效性检查是否生效（docs/README.md 缺陷 P0-5）。
+ * @brief 临时自检：验证 Entity 的有效性检查是否生效。
  *
  * 为什么单独放一个文件而不是写在 main.cpp 里：
  *   验证完就删掉/不 include 即可，不会常驻在正式入口里。

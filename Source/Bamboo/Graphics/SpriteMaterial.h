@@ -17,7 +17,7 @@ namespace Bamboo
     ///     没有次键时，两张纹理交替的精灵会让每个精灵各占一个批次，批处理完全白做。
     ///
     /// 注意：textureID 是**纹理的 GPU id（整数）**，不是 AssetHandle ——
-    /// 渲染层不认识资源系统（docs/README.md §6.2 分层规则）。资源解析留在上层。
+    /// 渲染层不直接依赖资源管理器（docs/README.md §3.2 的 2D 渲染路径）。资源解析留在上层。
     class SpriteMaterial
     {
     public:

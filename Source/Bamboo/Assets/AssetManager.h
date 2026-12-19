@@ -18,7 +18,7 @@ namespace Bamboo
     ///
     /// 它实现 ITextureSource：渲染层可以"按 id 拿纹理视图"（借用），
     /// 既不必持有纹理对象，也不必依赖 AssetManager 本身。
-    /// GPU 纹理的唯一持有者在这里，参见 docs/README.md §4.8 的分层表。
+    /// GPU 纹理的唯一持有者在这里，参见 docs/README.md §3.3 的资源链路。
     class AssetManager : public ITextureSource
     {
 

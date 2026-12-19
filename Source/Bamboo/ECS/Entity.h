@@ -25,7 +25,7 @@ namespace Bamboo
 		T &AddComponent(Args &&...args)
 		{
 			// 断言之外还要判一次：BAMBOO_ASSERT 目前失败只打日志不中断
-			//（docs/README.md 缺陷 P0-4），只靠断言的话 Release 下会崩。
+			//（见 docs/README.md §4.1 的断言说明），只靠断言的话 Release 下会崩。
 			BAMBOO_ASSERT(IsValid(), "AddComponent on invalid entity!");
 			BAMBOO_ASSERT(!HasComponent<T>(), "Entity already has component!");
 			if (IsValid())

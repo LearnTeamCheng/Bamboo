@@ -1,61 +1,63 @@
 # AGENTS.md
 
-Bamboo is a Windows-only OpenGL 2D game engine written in C++17 using the ECS pattern (via `entt`). CMake build, MSVC/Visual Studio only — no Linux/macOS support.
+Bamboo 是 Windows-only 的 OpenGL 2D 游戏引擎，使用 C++20（`Source/CMakeLists.txt` 设置，见 `CMAKE_CXX_STANDARD 20`）、MSVC/Visual Studio 2022、CMake 3.20+、entt。源码注释和提交信息使用中文。先读 [docs/README.md](docs/README.md)：它是唯一长期维护的项目文档，记录当前事实、已知风险与优先级；本文件只列代理开发必须知道的操作约定。
 
-## Build (Windows / MSVC)
+## 构建与验证
 
-Configure from `Source/` (see `Source/生成工程命令.txt`):
+从 `Source/` 下执行（需要 Visual Studio 2022 的 C++ 桌面开发负载）：
 
-```
-cd Source
+```powershell
 cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+cmake --build build --config Debug
 ```
 
-- Output goes to `Source/build/bin/<Config>/` and `Source/build/lib/`.
-- `Source/build/` is untracked/ignored; do not commit it.
-- `MSVC` targets compile with `/utf-8`. Source comments and commit messages are written in **Chinese** — match that convention.
+- 产物在 `Source/build/bin/Debug/`（`Sandbox.exe`、`Editor.exe`、`BambooTests.exe`）和 `Source/build/lib/Debug/`。
+- 测试用 GoogleTest，位于 `Source/Tests/`；`Tests/CMakeLists.txt` 用 `FetchContent` 下载 v1.17.0，不是 vendored 依赖。运行 `Source/build/bin/Debug/BambooTests.exe` 或 `ctest --test-dir Source/build -C Debug --output-on-failure`。
+- **当前核对的基线不是全绿**：共 18 条，17 过 1 失败，失败为 `BWeakPtrTest.Expired`；测试只覆盖 Core 的引用计数/反射/UUID。只有实际跑过才能声称测试通过。
+- `Source/build/` 被忽略，不入库。若链接报 `LNK1168`，先确认 `Sandbox`/`Editor` 进程已退出，别运行旧 exe 当作新结果。
+- 当前没有 `/W4`、lint、格式化、CI 或 Release 验证门禁。不要把 Debug 构建成功说成“项目全部正常”。
 
-## Targets
+## 仓库和目标
 
-- `Bamboo` — static library, the engine core (subdir `Source/Bamboo/`). Sources are gathered via `file(GLOB_RECURSE .../*.cpp *.h)`, so new files are picked up automatically on reconfigure; a full re-run of CMake may be needed after adding a file.
-- `Sandbox` — executable, the Breakout demo (`BreakoutApp` in `Source/Sandbox/BreakoutDemo/`). Working directory is auto-set to the output `bin/<Config>` dir via `VS_DEBUGGER_WORKING_DIRECTORY`.
-- `Editor` — executable, ImGui-based editor (`Source/Editor/`). Note its CMake links `Bamboo`, `imgui`, `spdlog`, `stb`, `glfw` explicitly.
+- `Source/Bamboo/` → `Bamboo` 静态库：引擎核心（Core、Math、ECS、Physics、Assets、Graphics、GraphicsAPI/OpenGL、Platform、Scene、Game、UI）。
+- `Source/Sandbox/` → `Sandbox.exe`：Breakout 演示（`BreakoutDemo/`），目前只能显示静态画面并用 A/D 移动被裁切的球拍；不是可玩游戏。
+- `Source/Editor/` → `Editor.exe`：编辑器空壳，自建 GLFW 窗口，绕过引擎且 ImGui OpenGL3 后端未接通。
+- `Source/Tests/` → `BambooTests.exe`；`Source/ThirdParty/` / `Source/BambooAssets/` 分别是 vendored 依赖与运行必要资源。
 
-## Asset root gotcha (important)
+## 构建易踩点
 
-`Source/Bamboo/Config.in.h` is `configure_file`'d at CMake configure time into `build/generated/Config.h`, baking the **absolute** path `BAMBOO_ASSET_ROOT` → `Source/BambooAssets/`.
+- `Source/Bamboo/Config.in.h` 在 CMake configure 时由 `configure_file` 生成 `build/generated/Config.h`，`BAMBOO_ASSET_ROOT` 是 `Source/BambooAssets/` 的**绝对路径**。移动/克隆仓库后必须重新 configure，否则资源加载失败。
+- 运行时图片走 `ResolveAssetPath`（可接受 `Texture2d/x.png` 或 `BambooAssets/Texture2d/x.png`）；shader 由 `OpenGLShader::ReadFile` 拼资源根。新增资源定位代码应复用同一根路径。
+- `Source/Bamboo/CMakeLists.txt` 和 `Source/Tests/CMakeLists.txt` 的 `GLOB_RECURSE` 带 `CONFIGURE_DEPENDS`；`Source/Sandbox/CMakeLists.txt` 的 glob **没有**，新增 Sandbox 文件后要手动重新 configure 或改 CMake。
+- `Source/ThirdParty/` 不要修改；新增运行依赖需接入 `Source/ThirdParty/CMakeLists.txt`。`Source/BambooAssets/` 是运行必要资源，必须入库；构建输出不入库。
 
-- Assets are resolved at runtime by joining `BAMBOO_ASSET_ROOT` with `Shaders/` and `Texture2d/` (see `OpenGLShader.cpp`, `OpenGLTexture.cpp`, `ImageAsset.cpp`).
-- If the repo is moved/cloned elsewhere, the stale path remains baked — you **must** re-run CMake (reconfigure) or asset loading will fail silently.
+## 当前架构事实（改代码前核对）
 
-## Conventions / gotchas
+- `Scene` 拥有 `World`（entt registry）、UUID→`Entity` 映射、`SystemRegistry`、可空的 `AssetManager*`。`Entity` 是 `{entt::entity, World*}` 视图：`IsValid()` 用 `registry.valid`，无组件/无效实体时不要裸调 `registry.get`；组件方法失败返回静态占位值并打断言日志。
+- `ISystem::Update(SystemContext&, float)` 是主入口；`GetPhase()` 默认 `Logic`。`SystemRegistry` 按阶段 order 排序：默认 Logic(10) → Physics(20) → Transform(30) → Render(40) → UI(100)。同阶段按注册顺序。`PreRender`/`None` 无默认 order，别依赖。
+- **`SystemRegistry::Register<T>()` 当前没有调用 `Init()`**；`PhysicsSystem::Init()` 实际不会执行。不要依据旧文档假定生命周期钩子已接通。
+- `SystemContext` 目前只有可写 `World&` 和可能为空的 `AssetManager*`，渲染阶段也能写 ECS；原计划的只读 `IRenderSystem`/依赖拓扑未实现。
+- `TransformSystem` 目前只算平移×缩放，旋转跳过、`dirty` 未使用；`CameraSystem` 更新 `primary` 相机的视图，只支持平移+Z 旋转的特例；`RendererSystem` 取最后一个相机组件，与 primary 选择不一致。
+- `Renderer2D` 是静态状态。`PrimitiveBatch<TDerived,TVertex>` 为 CRTP 模板；`QuadBatch`/`SpriteBatch` 已接入，单批上限 100 个图元；`SpriteBatch` 每批 32 个纹理槽，槽 0 固定白纹理，因此最多 31 张有效纹理。`TriangleBatch` 和 `SpriteMaterial.h` **未接入主链路**，三角形仍是 `Renderer2D` 内旧裸数组路径。
+- **已知边界缺陷（改渲染前先看）**：`DrawQuad`/`DrawTriangle` 没有容量换批，超过会越界写；`DrawSprite` 只查图元容量不查纹理槽，超槽回退白纹理而不换批；`BAMBOO_ASSERT` 失败只打日志不中止。详见 `docs/README.md §4`。
+- 渲染/排序现状：`RendererSystem` 只有在列表中 zorder 不全相同时才排序，同 z 用随机 `AssetHandle::UUID` 作次键，因此同层覆盖顺序可能变化；三角形→四边形→精灵按类型固定顺序画，`zorder` 不跨类型排序。`SpriteRendererComponent` 的 rotation/opacity 当前不参与渲染。
+- `AssetManager` 生产代码使用 `Ref = std::shared_ptr`（`Core/Ref.h`），并实现 `ITextureSource`。`Core/Memory/BRefPtr.h`、`BWeakPtr.h` 等自研引用计数只被测试使用，不要当作生产资源基类。
+- `AssetDatabase` 当前仅内存中随机生成 UUID，无 `.meta` 持久化、无路径规范化、按路径 `Load<T>` 不校验已有类型；`AssetFactory` 对解码失败仍返回非空 `ImageAsset`，失败会被缓存。`Unload(handle)` 不清 `m_Textures`。当前句柄不能跨进程保存。
+- `Core/Reflection/*` 只由测试验证，组件未注册，`TypeRegister::GetType<T>()` 的类型索引表目前未被填充；`UI/` 多为空实现，`SceneSerializer` 为空，`PhysicsSystem::Update` 为空，无音频/C# 脚本。
+- `RendererAPI`/`Texture` 等仍有抽象层，但当前只有 OpenGL 可用。
 
-- No test framework, no lint/typecheck config in the repo. Verification is just a successful build.
-- The engine is ECS: entities hold components (`TransformComponent`, `SpriteRendererComponent`, `CameraComponent`, physics colliders, etc.); logic lives in `ISystem` subclasses (`RendererSystem`, `PhysicsSystem`, ...) registered on `Scene`. `Scene::Update(dt)` runs the four phase buckets in a fixed order ending with the `Render` bucket (see the next entry).
-- **`docs/README.md` is the single entry point for project docs** (verified against code on 2026-09-22). It covers: current capability/state, the five architectural root causes, the defect inventory (P0~P5), target architecture + migration path, the game ladder (G1~G5), editor design, C# scripting constraints, test/acceptance criteria, roadmap, and a learning map. Read it before changing architecture.
-- The only other doc is `docs/research_csharp_embedding.md` — C# embedding technical research (91 citations, copy-pasteable code, an 11-row "could not verify" table). Read it before touching the scripting layer.
-- Defect IDs (`P0-1` … `P5-2`) live in `docs/README.md` §5. Reference them from code comments instead of repeating explanations.
-- Systems are no longer run from a `Scene`-owned list: `Scene::Update` delegates to `SystemRegistry`, which executes systems in four phase buckets — `Logic → Transform → Physics → Render`. A new system declares its stage by overriding `ISystem::GetPhase()` (default is `Logic`, so forgetting it silently puts the system in the Logic bucket). `SystemRegistry::Register<T>()` also calls `Init()`.
-- Sandbox/Editor apps subclass `Application` and call `app.Run()` from `main` (`Sandbox/main.cpp`, `Editor/Source/main.cpp`).
-- Third-party libs are vendored under `Source/ThirdParty/` (`GLFW`, `glad`, `entt`, `spdlog`, `stb`, `imgui`). Do not add new deps without adding them to `ThirdParty/CMakeLists.txt`.
+## 当前优先级
 
-## Comments（注释约定）
+1. 先封住渲染批次的内存安全边界并让断言真正生效，加边界回归测试。
+2. 用最小 C++ 纵向切片把 Breakout 做成一局可玩（球、AABB 碰撞、砖块消除、胜负重开、帧时间上限、坐标/球拍位置），之后立即做最小 C# 宿主加载/Update/热重载/卸载 spike。
+3. 修绿测试、整理半成品（自研引用计数、反射、未接线材质/三角形批次）与未提交实验；不要继续横向铺新抽象。
+4. 次优：稳定资源 `.meta` 身份/失败语义/卸载；补 ECS Init、相机选择与确定性排序；加 CI。
 
-Target: comments are **sparse but trustworthy**. A wrong comment is worse than no comment — it makes readers trust a lie.
+完整风险与验收见 [docs/README.md](docs/README.md)。旧文档已删除；源码注释中残留的 `P0-x/P1-x` 等是历史编号，不是当前权威索引。
 
-**Do write** (these are the high-value ones — a reader cannot infer them from the code):
+## 注释与修改约定
 
-- Non-obvious conventions: coordinate system (world unit = 1 pixel), matrix storage order (row-major for both `Matrix3`/`Matrix4`), angle-vs-radian.
-- Invariants and preconditions: "entity must come from `Scene::CreateEntity`", "component pointers are only valid for the current call, never cache across frames".
-- Why something is the way it is (a workaround, a deliberate limitation, a performance tradeoff).
-- Known defects, **with the defect ID from `docs/README.md` §5**: `// 已知缺陷：… 见 P1-6`. This is what keeps the code honest about its own gaps.
-- TODOs that are specific and attributable: `// TODO(相机): 投影矩阵未惰性重算，见 P1-6`. A bare `// todo` with no owner and no concrete next step is noise — either make it specific or delete it.
-
-**Do not write**:
-
-- Restating the code (`GetWidth()` → `// 获取宽度`).
-- Commented-out code. If it is an old implementation, delete it — `git log` has it. If it is an experiment, put it on a branch.
-- Template placeholders left unfilled (`@author <NAME>`, `<EMAIL>`).
-- `@param` docs that contradict the implementation. If the param is ignored, say so.
-
-**Style**: use `///` for public-API doc comments, `//` inline. Write in Chinese, matching existing code. Keep `@brief`/`@param` only where they add information beyond the signature.
+- 注释少但可信：记录坐标/矩阵存储序、角度制、不变量、前置条件和具体 TODO；不复述代码，不留注释掉的旧实现（用 Git 历史），不留未填占位符，不写与实现矛盾的文档注释。
+- 坐标/矩阵约定以现有代码为准：`Matrix4` 行主序；当前默认相机是中心原点的像素正交相机（视口 1280×720 时约 x∈[-640,640]、y∈[-360,360]）；角度/弧度转换处要显式，历史代码有混用。
+- 提交信息建议 `类型(模块): 描述`（如 `docs: 重写当前状态与优先级`），一次提交一个主题。
+- 改行为/修复/路线时同步更新 `docs/README.md` 的已验证事实；计划不能写进现状，测试未绿不能说绿。不要恢复已删除的旧缺陷总表、历史 C# 调研快照或自动生成的代码统计报告。
