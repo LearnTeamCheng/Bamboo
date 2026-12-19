@@ -7,6 +7,8 @@
 #include "./Graphics/ITextureSource.h"
 #include "./Assets/AssetHandle.h"
 #include <array>
+#include <cstdint>
+#include <functional>
 #include <string>
 
 namespace Bamboo
@@ -52,6 +54,31 @@ namespace Bamboo
         {
             int DrawCalls{0};
         };
+
+        /// @brief BatchRecord 中纹理槽表的长度，必须与 SpriteBatch::kMaxTextureSlots 一致。
+        static constexpr uint32_t RecordedTextureSlotCount = 32;
+
+        /// @brief 无窗口/GL 模式（InitHeadless）下每次非空 Flush 的只读批次快照。
+        struct BatchRecord
+        {
+            uint32_t TriangleCount{0};
+            uint32_t QuadCount{0};
+            uint32_t SpriteCount{0};
+            /// 只有 SpriteCount > 0 时有效：本批已占用的纹理槽数（含槽 0 白纹理）
+            uint32_t SpriteSlotCount{0};
+            /// 槽号 → 句柄；只有 [0, SpriteSlotCount) 有意义，槽 0 是白纹理（无效句柄）
+            std::array<AssetHandle, RecordedTextureSlotCount> SpriteSlotHandles{};
+            /// 本批最后一个精灵顶点的 texIndex（槽号）；无精灵时无意义
+            float LastSpriteTexIndex{0.0f};
+        };
+        using BatchObserver = std::function<void(const BatchRecord &)>;
+
+        /// @brief 无窗口/GL 的纯 CPU 初始化：只分配批次 CPU 存储并设置批次状态。
+        ///
+        /// 之后 Flush 不创建/调用任何 GL 资源，只把每个非空批次的快照交给 observer。
+        /// 回归测试用这个模式直接驱动 DrawQuad/DrawSprite/DrawTriangle 公共入口。
+        /// 不要在该模式下调用 BeginScene(camera)；结束时配对调用 Shutdown()。
+        static void InitHeadless(BatchObserver observer);
 
     private:
         static void StartBatch();

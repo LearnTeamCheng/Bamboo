@@ -18,6 +18,7 @@
 #include "../Bamboo/Game/Application.h"
 
 #include <array>
+#include <utility>
 
 namespace Bamboo
 {
@@ -122,13 +123,22 @@ namespace Bamboo
         Renderer2D::Statistics Stats;
 
         BatchStatistics BatchStats;
+
+        /// 无窗口/GL 测试模式：Flush 只记录批次快照，不提交 GPU。
+        bool Headless{false};
+        Renderer2D::BatchObserver OnBatchFlushed;
     };
+
+    static_assert(Renderer2D::RecordedTextureSlotCount == SpriteBatch::kMaxTextureSlots,
+                  "BatchRecord 的槽表长度必须与 SpriteBatch 的纹理槽数量一致");
 
     static Renderer2DData s_Data;
 
     void Renderer2D::Init(ITextureSource *textureSource)
     {
         s_Data.TextureSource = textureSource;
+        s_Data.Headless = false;
+        s_Data.OnBatchFlushed = nullptr;
 
         // Triangle
         {
@@ -224,6 +234,34 @@ namespace Bamboo
         }
     }
 
+    void Renderer2D::InitHeadless(BatchObserver observer)
+    {
+        // 允许在同一个测试进程里反复初始化：先释放上一次的 CPU 存储/状态。
+        Shutdown();
+
+        s_Data.Headless = true;
+        s_Data.OnBatchFlushed = std::move(observer);
+        s_Data.TextureSource = nullptr;
+
+        // 与 Init 的三角形 CPU 路径一致，但不创建 VAO/VBO/Shader。
+        s_Data.TriangleVertexPositions[0] = {-0.5f, -0.5f, 0.0f};
+        s_Data.TriangleVertexPositions[1] = {0.5f, -0.5f, 0.0f};
+        s_Data.TriangleVertexPositions[2] = {0.0f, 0.5f, 0.0f};
+        s_Data.TriangleVertices = new TriangleVertex[3 * s_Data.MaxTriangles];
+        s_Data.TriangleVerticesPtr = s_Data.TriangleVertices;
+        s_Data.TriangleIndexCount = 0;
+        s_Data.TriangleCounter.BeginBatch();
+
+        // 与 Init 的 Quad/Sprite 路径一致，只分配 CPU 顶点存储（batch 容量仍为 100）。
+        s_Data.quadBatch.InitStorage(100);
+        s_Data.quadBatch.BeginBatch();
+        s_Data.spriteBatch.InitStorage(s_Data.MaxSpriteCount);
+        s_Data.spriteBatch.BeginBatch();
+
+        s_Data.Stats = {};
+        s_Data.BatchStats = {};
+    }
+
     void Renderer2D::BeginScene()
     {
         StartBatch();
@@ -265,6 +303,31 @@ namespace Bamboo
 
     void Renderer2D::Flush()
     {
+        if (s_Data.Headless)
+        {
+            BatchRecord record;
+            record.TriangleCount = s_Data.TriangleCounter.Count();
+            record.QuadCount = s_Data.quadBatch.PrimitiveCount();
+            record.SpriteCount = s_Data.spriteBatch.PrimitiveCount();
+            if (record.SpriteCount > 0)
+            {
+                record.SpriteSlotCount = s_Data.spriteBatch.UsedSlotCount();
+                for (uint32_t slot = 0; slot < record.SpriteSlotCount; ++slot)
+                {
+                    record.SpriteSlotHandles[slot] = s_Data.spriteBatch.GetSlotHandle(slot);
+                }
+                const auto *spriteVertices = s_Data.spriteBatch.SubmittedVertices();
+                record.LastSpriteTexIndex =
+                    spriteVertices[s_Data.spriteBatch.SubmittedVertexCount() - 1].texIndex;
+            }
+            if ((record.TriangleCount + record.QuadCount + record.SpriteCount) > 0 &&
+                s_Data.OnBatchFlushed)
+            {
+                s_Data.OnBatchFlushed(record);
+            }
+            return;
+        }
+
         if (s_Data.TriangleIndexCount > 0)
         {
             uint32_t dataSize = std::distance(s_Data.TriangleVertices, s_Data.TriangleVerticesPtr) * sizeof(*s_Data.TriangleVertices);
@@ -418,5 +481,7 @@ namespace Bamboo
         s_Data.spriteBatch.ShutDown();
         // 纹理对象不归渲染器所有，这里只断开来源，不释放
         s_Data.TextureSource = nullptr;
+        s_Data.OnBatchFlushed = nullptr;
+        s_Data.Headless = false;
     }
 }
