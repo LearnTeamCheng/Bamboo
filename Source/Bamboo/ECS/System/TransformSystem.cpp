@@ -16,8 +16,11 @@ namespace Bamboo
                 continue;
             }
 
-            // 当前无父子层级，world = local；rotation 仍不参与矩阵（保持既有行为）。
-            const Matrix4 local = Matrix4::Translate(transform.position) * Matrix4::Scale(transform.scale);
+            // 当前无父子层级，world = local；P0 只采用 2D Z 旋转（弧度，CCW 为正）。
+            // rotation.x/y 仍由 TransformComponent 快照检测，但不进入矩阵。
+            const Matrix4 local = Matrix4::Translate(transform.position) *
+                                  Matrix4::RotateZ(transform.rotation.z) *
+                                  Matrix4::Scale(transform.scale);
             transform.ApplyMatrices(local, local);
         }
     }

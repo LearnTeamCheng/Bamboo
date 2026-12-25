@@ -10,6 +10,7 @@ namespace Bamboo
     struct TransformComponent
     {
         /// 直接写入这些字段仍受支持；TransformSystem 通过已应用输入快照检测变化。
+        /// 矩阵只采用 2D 的 rotation.z（弧度，CCW 为正）；rotation.x/y 仅参与变化检测。
         Vector3 position{0.0f, 0.0f, 0.0f};
         Vector3 rotation{0.0f, 0.0f, 0.0f};
         Vector3 scale{1.0f, 1.0f, 1.0f};

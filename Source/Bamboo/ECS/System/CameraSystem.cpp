@@ -2,32 +2,41 @@
 
 #include "../Component/CameraComponent.h"
 #include "../Component/TransformComponent.h"
-
 #include "../Entity.h"
-
 #include "../SystemContext.h"
 #include "../World.h"
+#include "../../Graphics/Camera.h"
 
 namespace Bamboo
 {
+    Camera *SelectMainCamera(World &world)
+    {
+        auto &registry = world.GetRegistry();
+        auto view = registry.view<CameraComponent, TransformComponent>();
+        Camera *primary = nullptr;
+        Camera *fallback = nullptr;
+        for (auto entity : view)
+        {
+            auto &camera = view.get<CameraComponent>(entity);
+            fallback = &camera.currentCamera;
+            if (camera.primary)
+            {
+                primary = &camera.currentCamera;
+            }
+        }
+        return primary != nullptr ? primary : fallback;
+    }
 
-    void CameraSystem::Update(SystemContext &context, float deltaTime)
+    void CameraSystem::Update(SystemContext &context, float)
     {
         auto view = context.world.GetRegistry().view<CameraComponent, TransformComponent>();
         for (auto entity : view)
         {
             auto &camera = view.get<CameraComponent>(entity);
             auto &transform = view.get<TransformComponent>(entity);
-            if (camera.primary)
-            {
-                // 视图矩阵 = 相机变换的逆。这里手写"平移到负位置 + 绕 Z 反向旋转"，
-                // 只在"纯平移 + 单轴 Z 旋转"时等价于真正的求逆。
-                // TODO(相机): 多轴旋转或缩放相机时这里会算错；
-                // 应改用 transform.WorldMatrix.Inverse()，见 P1-13。
-                Matrix4 translation = Matrix4::Translate(-transform.position);
-                Matrix4 rotation = Matrix4::RotateZ(-transform.rotation.z);
-                camera.currentCamera.SetView(translation * rotation);
-            }
+
+            // 所有相机都保持有效 view：View = 相机 Transform world 的完整逆（含 T/Rz/S）。
+            camera.currentCamera.SetView(transform.GetWorldMatrix().Inverse());
         }
     }
 }

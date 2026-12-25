@@ -26,7 +26,8 @@ namespace Bamboo
         auto &transform = entity.GetComponent<TransformComponent>();
         transform.position = Vector3(0.0f, 0.0f, 10.0f);
 
-        cameraComponent.currentCamera.SetOrthographic(10, 1, 100.0f);
+        // 默认像素相机：1280x720 视口下半高 360 世界单位（x 半宽 640），保持既有画面几何。
+        cameraComponent.currentCamera.SetOrthographic(360.0f, 1.0f, 100.0f);
         cameraComponent.currentCamera.SetViewportSize(1280, 720);
     }
 
@@ -78,13 +79,8 @@ namespace Bamboo
 
     Camera *Scene::GetMainCamera()
     {
-        auto entity = FindEntityByName("MainCamera");
-        if (entity.HasComponent<CameraComponent>())
-        {
-            return &entity.GetComponent<CameraComponent>().currentCamera;
-        }
-
-        return nullptr;
+        // 与 RendererSystem 相同：优先 primary（多个取最后遍历到的），否则回退最后相机。
+        return SelectMainCamera(m_World);
     }
 
     Scene::~Scene()

@@ -51,7 +51,7 @@ int main(int argc, char **argv)
     _CrtSetDbgFlag(_CRTDBG_ALLOC_MEM_DF | _CRTDBG_LEAK_CHECK_DF);
 #endif
 
-    bool batchTest = true;
+    bool batchTest = false;
     uint32_t initialVisibleSprites = 500;
     for (int i = 1; i < argc; ++i)
     {

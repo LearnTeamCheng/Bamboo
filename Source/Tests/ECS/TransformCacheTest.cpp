@@ -100,10 +100,56 @@ TEST(TransformCacheTest, DirectPositionScaleAndRotationWritesInvalidateVersion)
     transform.rotation = {0.0f, 0.0f, 1.0f};
     UpdateTransforms(world);
     EXPECT_EQ(transform.GetWorldVersion(), 4u);
-    // 当前 rotation 尚未参与矩阵（保持既有行为），但输入变化必须被版本化检测。
     ExpectMatrixNear(transform.GetWorldMatrix(),
                      Bamboo::Matrix4::Translate({5.0f, -2.0f, 0.0f}) *
+                         Bamboo::Matrix4::RotateZ(1.0f) *
                          Bamboo::Matrix4::Scale({2.0f, 3.0f, 1.0f}));
+}
+
+TEST(TransformCacheTest, RotationXAndYAreDetectedButDoNotEnterMatrix)
+{
+    Bamboo::World world;
+    Bamboo::Entity entity = world.CreateEntity();
+    entity.AddComponent<Bamboo::TransformComponent>();
+    entity.AddComponent<Bamboo::SpriteRendererComponent>();
+    entity.AddComponent<Bamboo::QuadComponent>();
+    auto &transform = entity.GetComponent<Bamboo::TransformComponent>();
+    auto &sprite = entity.GetComponent<Bamboo::SpriteRendererComponent>();
+    auto &quad = entity.GetComponent<Bamboo::QuadComponent>();
+    transform.position = {3.0f, 4.0f, 0.0f};
+    transform.scale = {2.0f, 2.0f, 1.0f};
+    sprite.size = {4.0f, 5.0f};
+    quad.size = {6.0f, 7.0f};
+    UpdateTransforms(world);
+    ASSERT_EQ(transform.GetWorldVersion(), 1u);
+    const Bamboo::Matrix4 expectedSprite =
+        Bamboo::Matrix4::Translate({3.0f, 4.0f, 0.0f}) *
+        Bamboo::Matrix4::Scale({2.0f, 2.0f, 1.0f}) *
+        Bamboo::Matrix4::Scale({4.0f, 5.0f, 1.0f});
+    const Bamboo::Matrix4 expectedQuad =
+        Bamboo::Matrix4::Translate({3.0f, 4.0f, 0.0f}) *
+        Bamboo::Matrix4::Scale({2.0f, 2.0f, 1.0f}) *
+        Bamboo::Matrix4::Scale({6.0f, 7.0f, 1.0f});
+    ExpectMatrixNear(sprite.GetModelMatrix(transform), expectedSprite);
+    ExpectMatrixNear(quad.GetModelMatrix(transform), expectedQuad);
+    const uint64_t spriteVersion = sprite.GetModelVersion();
+    const uint64_t quadVersion = quad.GetModelVersion();
+    ASSERT_EQ(spriteVersion, 1u);
+    ASSERT_EQ(quadVersion, 1u);
+
+    transform.rotation = {0.5f, -0.25f, 0.0f};
+    EXPECT_TRUE(transform.NeedsMatrixUpdate());
+    UpdateTransforms(world);
+    EXPECT_EQ(transform.GetWorldVersion(), 2u);
+    // P0 仅支持 2D Z 旋转：x/y 仅被版本快照检测，不进入矩阵。
+    ExpectMatrixNear(transform.GetWorldMatrix(),
+                     Bamboo::Matrix4::Translate({3.0f, 4.0f, 0.0f}) *
+                         Bamboo::Matrix4::Scale({2.0f, 2.0f, 1.0f}));
+    // 模型缓存随 worldVersion 失效并递增版本，但矩阵不含 x/y 旋转。
+    ExpectMatrixNear(sprite.GetModelMatrix(transform), expectedSprite);
+    ExpectMatrixNear(quad.GetModelMatrix(transform), expectedQuad);
+    EXPECT_EQ(sprite.GetModelVersion(), spriteVersion + 1);
+    EXPECT_EQ(quad.GetModelVersion(), quadVersion + 1);
 }
 
 TEST(TransformCacheTest, SpriteModelCacheInvalidatesOnTransformAndSize)
@@ -175,6 +221,46 @@ TEST(TransformCacheTest, QuadModelCacheInvalidatesOnTransformAndSize)
         Bamboo::Matrix4::Scale({2.0f, 2.0f, 1.0f}) * Bamboo::Matrix4::Scale({3.0f, 6.0f, 1.0f});
     ExpectMatrixNear(quad.GetModelMatrix(transform), scaled);
     EXPECT_EQ(quad.GetModelVersion(), modelVersion + 2);
+}
+
+TEST(TransformCacheTest, RotationInvalidatesSpriteAndQuadModelCaches)
+{
+    Bamboo::World world;
+    Bamboo::Entity spriteEntity = world.CreateEntity();
+    Bamboo::Entity quadEntity = world.CreateEntity();
+    spriteEntity.AddComponent<Bamboo::TransformComponent>();
+    spriteEntity.AddComponent<Bamboo::SpriteRendererComponent>();
+    quadEntity.AddComponent<Bamboo::TransformComponent>();
+    quadEntity.AddComponent<Bamboo::QuadComponent>();
+    auto &spriteTransform = spriteEntity.GetComponent<Bamboo::TransformComponent>();
+    auto &sprite = spriteEntity.GetComponent<Bamboo::SpriteRendererComponent>();
+    auto &quadTransform = quadEntity.GetComponent<Bamboo::TransformComponent>();
+    auto &quad = quadEntity.GetComponent<Bamboo::QuadComponent>();
+    sprite.size = {4.0f, 2.0f};
+    quad.size = {4.0f, 2.0f};
+    UpdateTransforms(world);
+
+    const Bamboo::Matrix4 unrotated = Bamboo::Matrix4::Scale({4.0f, 2.0f, 1.0f});
+    ExpectMatrixNear(sprite.GetModelMatrix(spriteTransform), unrotated);
+    ExpectMatrixNear(quad.GetModelMatrix(quadTransform), unrotated);
+    const uint64_t spriteVersion = sprite.GetModelVersion();
+    const uint64_t quadVersion = quad.GetModelVersion();
+
+    constexpr float HalfPi = 1.5707963267948966f;
+    spriteTransform.rotation = {0.0f, 0.0f, HalfPi};
+    quadTransform.rotation = {0.0f, 0.0f, HalfPi};
+    UpdateTransforms(world);
+
+    const Bamboo::Matrix4 rotated = Bamboo::Matrix4::RotateZ(HalfPi) *
+                                    Bamboo::Matrix4::Scale({4.0f, 2.0f, 1.0f});
+    ExpectMatrixNear(sprite.GetModelMatrix(spriteTransform), rotated);
+    ExpectMatrixNear(quad.GetModelMatrix(quadTransform), rotated);
+    EXPECT_EQ(sprite.GetModelVersion(), spriteVersion + 1);
+    EXPECT_EQ(quad.GetModelVersion(), quadVersion + 1);
+    const Bamboo::Vector3 spriteAxis =
+        sprite.GetModelMatrix(spriteTransform) * Bamboo::Vector3{1.0f, 0.0f, 0.0f};
+    EXPECT_NEAR(spriteAxis.x, 0.0f, 1e-5f);
+    EXPECT_NEAR(spriteAxis.y, 4.0f, 1e-5f);
 }
 
 TEST(TransformCacheTest, MultipleEntitiesKeepIndependentVersions)

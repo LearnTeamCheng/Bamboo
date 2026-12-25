@@ -5,6 +5,16 @@
 #include <gtest/gtest.h>
 
 #include "Assets/AssetHandle.h"
+#include "ECS/Component/CameraComponent.h"
+#include "ECS/Component/QuadComponent.h"
+#include "ECS/Component/SpriteRendererComponent.h"
+#include "ECS/Component/TransformComponent.h"
+#include "ECS/Entity.h"
+#include "ECS/System/CameraSystem.h"
+#include "ECS/System/RendererSystem.h"
+#include "ECS/System/TransformSystem.h"
+#include "ECS/SystemContext.h"
+#include "ECS/World.h"
 #include "Graphics/Camera.h"
 #include "Graphics/ITextureSource.h"
 #include "Graphics/Renderer.h"
@@ -29,6 +39,7 @@ namespace
 
     constexpr int kSize = 64;
     constexpr int kCenter = kSize / 2;
+    constexpr float kHalfPi = 1.5707963267948966f;
 
     Bamboo::AssetHandle MakeHandle(uint64_t id)
     {
@@ -490,5 +501,236 @@ TEST_F(RenderGLProbe, TextureFallbackToWhiteWhenValidHandleReturnsNull)
 
     ExpectPixelNear(ReadPixel(kCenter, kCenter), 255, 255, 255, 255);
     EXPECT_EQ(Renderer2D::GetStatistics().TextureBindings, 2u); // 槽 0 + 槽 1 回退白纹理
+    EXPECT_EQ(glGetError(), GL_NO_ERROR);
+}
+
+TEST_F(RenderGLProbe, EcsPipelineCameraTiltProjectsKnownWorldPointToCenter)
+{
+    World world;
+    Entity cameraEntity = world.CreateEntity();
+    cameraEntity.AddComponent<CameraComponent>();
+    cameraEntity.AddComponent<TransformComponent>();
+    Entity quadEntity = world.CreateEntity();
+    quadEntity.AddComponent<TransformComponent>();
+    quadEntity.AddComponent<QuadComponent>();
+    Entity offAxisRightEntity = world.CreateEntity();
+    offAxisRightEntity.AddComponent<TransformComponent>();
+    offAxisRightEntity.AddComponent<QuadComponent>();
+    Entity offAxisUpEntity = world.CreateEntity();
+    offAxisUpEntity.AddComponent<TransformComponent>();
+    offAxisUpEntity.AddComponent<QuadComponent>();
+
+    auto &cameraComponent = cameraEntity.GetComponent<CameraComponent>();
+    auto &cameraTransform = cameraEntity.GetComponent<TransformComponent>();
+    cameraComponent.primary = true;
+    cameraComponent.currentCamera.SetOrthographic(32.0f, 1.0f, 100.0f);
+    cameraComponent.currentCamera.SetViewportSize(kSize, kSize);
+    cameraTransform.position = {3.0f, 2.0f, 10.0f};
+    cameraTransform.rotation = {0.0f, 0.0f, kHalfPi};
+
+    auto &quadTransform = quadEntity.GetComponent<TransformComponent>();
+    quadTransform.position = {3.0f, 2.0f, 0.0f};
+    auto &quad = quadEntity.GetComponent<QuadComponent>();
+    quad.size = {8.0f, 8.0f};
+    quad.color = Color(1.0f, 0.0f, 0.0f, 1.0f);
+
+    // 相机 T(3,2,10)*Rz(+90°) 下，相机局部 (5,0,-10) 对应世界点 (3,7,0)。
+    // 正交半高 32、视口 64：1 世界单位 = 1 像素；局部 x=5 -> 像素 x=37（边界），
+    // 4x4 绿 quad 覆盖像素 35..38，采样 (38,32) 避开边界且不受中心红 quad（局部 ±4）影响。
+    auto &rightTransform = offAxisRightEntity.GetComponent<TransformComponent>();
+    rightTransform.position = {3.0f, 7.0f, 0.0f};
+    auto &rightQuad = offAxisRightEntity.GetComponent<QuadComponent>();
+    rightQuad.size = {4.0f, 4.0f};
+    rightQuad.color = Color(0.0f, 1.0f, 0.0f, 1.0f);
+
+    // 相机局部 (0,5,-10) 对应世界点 (-2,2,0)：屏幕中心上方像素 y=37，
+    // 4x4 蓝 quad 覆盖像素 35..38，采样 (32,38)。
+    auto &upTransform = offAxisUpEntity.GetComponent<TransformComponent>();
+    upTransform.position = {-2.0f, 2.0f, 0.0f};
+    auto &upQuad = offAxisUpEntity.GetComponent<QuadComponent>();
+    upQuad.size = {4.0f, 4.0f};
+    upQuad.color = Color(0.0f, 0.0f, 1.0f, 1.0f);
+
+    SystemContext context{world, nullptr};
+    TransformSystem transformSystem;
+    transformSystem.Update(context, 1.0f / 60.0f);
+    CameraSystem cameraSystem;
+    cameraSystem.Update(context, 1.0f / 60.0f);
+    RendererSystem rendererSystem;
+    rendererSystem.Update(context, 1.0f / 60.0f);
+    glFinish();
+
+    // 独立解析期望：world(3,2,0) 经 camera T(3,2,10)*Rz(+90°) 的逆落在相机空间 (0,0,-10)，屏幕中心。
+    ExpectPixelNear(ReadPixel(kCenter, kCenter), 255, 0, 0, 255);
+    // 非轴上的独立期望（不读 GetViewProjection 反推）：如果相机 Rz 被忽略，
+    // world(3,7,0) 会落到相机空间 (0,5)，(38,32) 不会命中绿色；符号反向也会错位。
+    ExpectPixelNear(ReadPixel(kCenter + 6, kCenter), 0, 255, 0, 255);
+    ExpectPixelNear(ReadPixel(kCenter, kCenter + 6), 0, 0, 255, 255);
+    const Renderer2D::Statistics stats = Renderer2D::GetStatistics();
+    EXPECT_EQ(stats.Quads, 3u);
+    EXPECT_EQ(stats.DrawCalls, 1u);
+    EXPECT_EQ(glGetError(), GL_NO_ERROR);
+}
+
+TEST_F(RenderGLProbe, EcsSpriteRotationTurnsHorizontalRectVerticalAndUpdatesModelCache)
+{
+    World world;
+    Entity cameraEntity = world.CreateEntity();
+    cameraEntity.AddComponent<CameraComponent>();
+    cameraEntity.AddComponent<TransformComponent>();
+    Entity spriteEntity = world.CreateEntity();
+    spriteEntity.AddComponent<TransformComponent>();
+    spriteEntity.AddComponent<SpriteRendererComponent>();
+
+    auto &cameraComponent = cameraEntity.GetComponent<CameraComponent>();
+    cameraComponent.primary = true;
+    cameraComponent.currentCamera.SetOrthographic(32.0f, 1.0f, 100.0f);
+    cameraComponent.currentCamera.SetViewportSize(kSize, kSize);
+    auto &cameraTransform = cameraEntity.GetComponent<TransformComponent>();
+    cameraTransform.position = {0.0f, 0.0f, 10.0f};
+
+    auto &transform = spriteEntity.GetComponent<TransformComponent>();
+    transform.rotation = {0.0f, 0.0f, kHalfPi};
+    auto &sprite = spriteEntity.GetComponent<SpriteRendererComponent>();
+    sprite.size = {24.0f, 6.0f}; // 水平 24 x 垂直 6，旋转后变竖
+    sprite.color = Color(1.0f, 0.0f, 0.0f, 1.0f);
+    sprite.handle = AssetHandle{}; // 白纹理
+
+    SystemContext context{world, nullptr};
+    TransformSystem transformSystem;
+    transformSystem.Update(context, 1.0f / 60.0f);
+    CameraSystem cameraSystem;
+    cameraSystem.Update(context, 1.0f / 60.0f);
+
+    const uint64_t modelVersion = sprite.GetModelVersion();
+    EXPECT_EQ(modelVersion, 0u);
+    const Matrix4 &model = sprite.GetModelMatrix(transform);
+    EXPECT_EQ(sprite.GetModelVersion(), 1u);
+    const Bamboo::Vector3 localXAxis = model * Bamboo::Vector3{1.0f, 0.0f, 0.0f};
+    EXPECT_NEAR(localXAxis.x, 0.0f, 1e-4f);
+    EXPECT_NEAR(localXAxis.y, 24.0f, 1e-4f); // 旋转 +90° 后局部 X 指向世界 Y
+
+    RendererSystem rendererSystem;
+    rendererSystem.Update(context, 1.0f / 60.0f);
+    glFinish();
+
+    // 独立像素期望：中心命中红色；水平偏移 10 像素在旋转后窄宽度（半宽 3 世界单位）之外。
+    ExpectPixelNear(ReadPixel(kCenter, kCenter), 255, 0, 0, 255);
+    ExpectPixelNear(ReadPixel(kCenter - 10, kCenter), 51, 77, 77, 255, 3);
+    // 竖直偏移 10 像素仍在长方向（半高 12）内命中。
+    ExpectPixelNear(ReadPixel(kCenter, kCenter - 10), 255, 0, 0, 255);
+    // RendererSystem 只读取缓存，不重建模型矩阵。
+    EXPECT_EQ(sprite.GetModelVersion(), 1u);
+    EXPECT_EQ(glGetError(), GL_NO_ERROR);
+}
+
+TEST_F(RenderGLProbe, EcsQuadRotationTurnsHorizontalRectVerticalAndUpdatesModelCache)
+{
+    World world;
+    Entity cameraEntity = world.CreateEntity();
+    cameraEntity.AddComponent<CameraComponent>();
+    cameraEntity.AddComponent<TransformComponent>();
+    Entity quadEntity = world.CreateEntity();
+    quadEntity.AddComponent<TransformComponent>();
+    quadEntity.AddComponent<QuadComponent>();
+
+    auto &cameraComponent = cameraEntity.GetComponent<CameraComponent>();
+    cameraComponent.primary = true;
+    cameraComponent.currentCamera.SetOrthographic(32.0f, 1.0f, 100.0f);
+    cameraComponent.currentCamera.SetViewportSize(kSize, kSize);
+    auto &cameraTransform = cameraEntity.GetComponent<TransformComponent>();
+    cameraTransform.position = {0.0f, 0.0f, 10.0f};
+
+    auto &transform = quadEntity.GetComponent<TransformComponent>();
+    transform.rotation = {0.0f, 0.0f, kHalfPi};
+    auto &quad = quadEntity.GetComponent<QuadComponent>();
+    quad.size = {24.0f, 6.0f};
+    quad.color = Color(1.0f, 0.0f, 0.0f, 1.0f);
+
+    SystemContext context{world, nullptr};
+    TransformSystem transformSystem;
+    transformSystem.Update(context, 1.0f / 60.0f);
+    CameraSystem cameraSystem;
+    cameraSystem.Update(context, 1.0f / 60.0f);
+
+    const uint64_t modelVersion = quad.GetModelVersion();
+    EXPECT_EQ(modelVersion, 0u);
+    const Matrix4 &model = quad.GetModelMatrix(transform);
+    EXPECT_EQ(quad.GetModelVersion(), 1u);
+    const Bamboo::Vector3 localXAxis = model * Bamboo::Vector3{1.0f, 0.0f, 0.0f};
+    EXPECT_NEAR(localXAxis.x, 0.0f, 1e-4f);
+    EXPECT_NEAR(localXAxis.y, 24.0f, 1e-4f);
+
+    RendererSystem rendererSystem;
+    rendererSystem.Update(context, 1.0f / 60.0f);
+    glFinish();
+
+    ExpectPixelNear(ReadPixel(kCenter, kCenter), 255, 0, 0, 255);
+    ExpectPixelNear(ReadPixel(kCenter - 10, kCenter), 51, 77, 77, 255, 3);
+    ExpectPixelNear(ReadPixel(kCenter, kCenter - 10), 255, 0, 0, 255);
+    EXPECT_EQ(quad.GetModelVersion(), 1u);
+    EXPECT_EQ(glGetError(), GL_NO_ERROR);
+}
+
+TEST_F(RenderGLProbe, EcsPrimaryCameraSelectionIgnoresLastNonPrimaryCamera)
+{
+    World world;
+    Entity beforeEntity = world.CreateEntity();
+    beforeEntity.AddComponent<CameraComponent>();
+    beforeEntity.AddComponent<TransformComponent>();
+    Entity primaryEntity = world.CreateEntity();
+    primaryEntity.AddComponent<CameraComponent>();
+    primaryEntity.AddComponent<TransformComponent>();
+    Entity afterEntity = world.CreateEntity();
+    afterEntity.AddComponent<CameraComponent>();
+    afterEntity.AddComponent<TransformComponent>();
+    Entity quadEntity = world.CreateEntity();
+    quadEntity.AddComponent<TransformComponent>();
+    quadEntity.AddComponent<QuadComponent>();
+
+    auto &beforeCamera = beforeEntity.GetComponent<CameraComponent>();
+    auto &primaryCamera = primaryEntity.GetComponent<CameraComponent>();
+    auto &afterCamera = afterEntity.GetComponent<CameraComponent>();
+    primaryCamera.primary = true;
+    for (CameraComponent *component : {&beforeCamera, &primaryCamera, &afterCamera})
+    {
+        component->currentCamera.SetOrthographic(32.0f, 1.0f, 100.0f);
+        component->currentCamera.SetViewportSize(kSize, kSize);
+    }
+    beforeEntity.GetComponent<TransformComponent>().position = {100.0f, 0.0f, 10.0f};
+    primaryEntity.GetComponent<TransformComponent>().position = {3.0f, 2.0f, 10.0f};
+    primaryEntity.GetComponent<TransformComponent>().rotation = {0.0f, 0.0f, kHalfPi};
+    afterEntity.GetComponent<TransformComponent>().position = {-100.0f, 0.0f, 10.0f};
+
+    auto &quadTransform = quadEntity.GetComponent<TransformComponent>();
+    quadTransform.position = {3.0f, 2.0f, 0.0f};
+    auto &quad = quadEntity.GetComponent<QuadComponent>();
+    quad.size = {2.0f, 2.0f};
+    quad.color = Color(1.0f, 0.0f, 0.0f, 1.0f);
+
+    SystemContext context{world, nullptr};
+    TransformSystem transformSystem;
+    transformSystem.Update(context, 1.0f / 60.0f);
+    CameraSystem cameraSystem;
+    cameraSystem.Update(context, 1.0f / 60.0f);
+
+    Camera *expected = &primaryCamera.currentCamera;
+    EXPECT_EQ(SelectMainCamera(world), expected);
+    // 确保旧“最后相机”规则会得到非 primary 相机（前后各放一个干扰相机，与遍历方向无关）。
+    Camera *oldLast = nullptr;
+    auto &registry = world.GetRegistry();
+    auto cameraView = registry.view<CameraComponent, TransformComponent>();
+    for (auto entity : cameraView)
+    {
+        oldLast = &cameraView.get<CameraComponent>(entity).currentCamera;
+    }
+    ASSERT_NE(oldLast, expected);
+
+    RendererSystem rendererSystem;
+    rendererSystem.Update(context, 1.0f / 60.0f);
+    glFinish();
+
+    // primary 的 T(3,2,10)*Rz(+90°) 把 world(3,2,0) 投影到中心；两个干扰相机在 ±100 看不到它。
+    ExpectPixelNear(ReadPixel(kCenter, kCenter), 255, 0, 0, 255);
     EXPECT_EQ(glGetError(), GL_NO_ERROR);
 }

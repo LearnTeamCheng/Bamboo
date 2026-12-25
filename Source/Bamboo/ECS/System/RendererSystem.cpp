@@ -8,6 +8,7 @@
 #include "../Bamboo/Graphics/RendererCommand.h"
 #include "../Bamboo/ECS/Entity.h"
 #include "../Bamboo/Graphics/Camera.h"
+#include "CameraSystem.h"
 #include "../SystemContext.h"
 #include "../World.h"
 
@@ -20,15 +21,7 @@ namespace Bamboo
 
         auto &registry = context.world.GetRegistry();
 
-        Camera *mainCamera = nullptr;
-        {
-            auto view = registry.view<CameraComponent, TransformComponent>();
-            for (auto entity : view)
-            {
-                auto [camera, transform] = view.get<CameraComponent, TransformComponent>(entity);
-                mainCamera = &camera.currentCamera;
-            }
-        }
+        Camera *mainCamera = SelectMainCamera(context.world);
 
         if (mainCamera)
         {
