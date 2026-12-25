@@ -9,6 +9,12 @@ namespace Bamboo
 
       enum : KeyCode
       {
+         // GLFW 键码（见 glfw3.h）；Input::IsKeyPressed 直接把它们传给 glfwGetKey。
+         // 注意 GLFW_KEY_RIGHT=262、GLFW_KEY_LEFT=263，方向键的数值不是左右镜像的。
+         Space = 32,
+         Left = 263,
+         Right = 262,
+
          A = 65,
          B = 66,
          C = 67,

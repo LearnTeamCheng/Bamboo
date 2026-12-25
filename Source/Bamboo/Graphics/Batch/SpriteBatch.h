@@ -17,7 +17,7 @@ namespace Bamboo
         float texIndex;
     };
 
-    /// @brief 精灵批次：自己管理本批次的纹理**槽表**，但不持有任何纹理对象。
+    /// @brief 带纹理四边形/精灵的统一批次：自己管理本批次纹理槽表，但不持有纹理对象。
     ///
     /// 职责边界（这是本类刻意保持很薄的原因）：
     ///  - **槽位分配**（去重 + 编号）在批次里：槽号要写进顶点，而顶点只在当前批次内
@@ -62,14 +62,12 @@ namespace Bamboo
             ResetSlots();
         }
 
-        /// @brief 绘制本批次（不含纹理绑定）。
+        /// @brief 提交本批次（不含纹理绑定）；返回是否实际发出了一次 DrawIndexed。
         ///
-        /// **绑定纹理是渲染器的责任**：它持有 id → Ref<Texture2D> 的帧内表。
-        /// 渲染器应在调用 Flush 之前，自己遍历 GetSlotTextureId(0..UsedSlotCount()-1)
-        /// 把纹理绑到对应槽上 —— 顺序必须是"先绑、后画"。
-        void Flush(BatchStatistics &stats)
+        /// 绑定纹理是渲染器的责任：调用 Flush 之前遍历槽表并 Bind 对应槽。
+        bool Flush()
         {
-            PrimitiveBatch::Flush(stats);
+            return PrimitiveBatch::Flush();
         }
 
         BufferLayout GetVertexLayout() const

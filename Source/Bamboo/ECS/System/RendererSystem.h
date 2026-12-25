@@ -7,11 +7,8 @@
 
 namespace Bamboo
 {
-    /// @brief 收集系统：把 ECS 数据整理成绘制调用。
-    ///
-    /// **职责刻意保持单一**：遍历 + 排序 + 提交。它不持有任何资源状态 ——
-    /// 纹理解析归属资源层（AssetManager），批次只认数字 id，渲染器按 id 借用。
-    /// 收集系统唯一要做的就是"把可序列化的句柄按正确顺序交出去"。
+    /// @brief 收集系统：遍历 ECS 组件、保持既有排序规则并提交绘制。
+    /// 模型矩阵由组件按 Transform 版本缓存；纹理解析归属资源层，渲染器按句柄借用。
     class RendererSystem : public ISystem
     {
     public:

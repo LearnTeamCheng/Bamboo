@@ -18,12 +18,6 @@ namespace Bamboo
         uint32_t maxCount{0};
     };
 
-    struct BatchStatistics
-    {
-        uint32_t DrawCalls{0};
-        uint32_t PrimitiveCount{0};
-    };
-
     /// @brief 图元批次的公共实现（CRTP 静态多态）。
     ///
     /// **这里刻意没有任何虚函数**：TDerived 在编译期已知，派生类通过 CRTP 回调
@@ -70,10 +64,11 @@ namespace Bamboo
             m_Counter.BeginBatch();
         }
 
-        void Flush(BatchStatistics &stats)
+        /// @brief 提交当前批；返回是否实际发出了一次 DrawIndexed。
+        bool Flush()
         {
             if (m_IndexCount == 0)
-                return;
+                return false;
 
             m_VBO->SetData(m_Vertices.data(),
                            m_WrittenVertices * sizeof(TVertex));
@@ -81,8 +76,7 @@ namespace Bamboo
             m_Shader->Bind();
             RendererCommand::DrawIndexed(m_VAO, m_IndexCount);
 
-            stats.DrawCalls++;
-            stats.PrimitiveCount += m_IndexCount / m_BatchData.indicesPerPrimitive;
+            return true;
         }
 
         void ShutDown()

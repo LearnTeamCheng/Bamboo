@@ -26,7 +26,10 @@ namespace Bamboo
         virtual ~ITextureSource() = default;
 
         /// @brief 按资源句柄取纹理（借用，不要保存）。
-        /// 无效句柄 / 未加载 / 类型不对时返回 nullptr，调用方回落到白纹理。
+        ///
+        /// 白纹理归资源层（AssetManager）持有：无效句柄应返回白纹理；有效但未加载/
+        /// 类型不符时优先返回白纹理，也允许返回 nullptr。Renderer2D 对 nullptr 会再查询
+        /// 无效句柄（白纹理）作为回退；若仍拿不到白纹理则断言失败，不会静默沿用旧绑定。
         virtual Texture *GetTexture(AssetHandle handle) = 0;
     };
 }

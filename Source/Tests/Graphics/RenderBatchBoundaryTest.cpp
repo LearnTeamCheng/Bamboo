@@ -4,11 +4,12 @@
 #include "Math/Color.h"
 #include "Math/Matrix4.h"
 #include "Graphics/Batch/BatchState.h"
-#include "Graphics/Batch/QuadBatch.h"
 #include "Graphics/Batch/SpriteBatch.h"
+#include "Graphics/Renderer2D.h"
 
 #include <array>
 #include <cstdint>
+#include <vector>
 
 namespace
 {
@@ -38,11 +39,11 @@ namespace
     }
 
     /// 暴露基类 protected 的顶点分配入口，用来验证绕过上层检查时底层断言会停机。
-    class ExposedQuadBatch : public Bamboo::QuadBatch
+    class ExposedSpriteBatch : public Bamboo::SpriteBatch
     {
     public:
-        using Bamboo::QuadBatch::AllocVertex;
-        using Bamboo::QuadBatch::Commit;
+        using Bamboo::SpriteBatch::AllocVertex;
+        using Bamboo::SpriteBatch::Commit;
     };
 
     /// 在 CPU 上复现 Renderer2D::SubmitSprite 的判定：先问 NeedsNewBatchFor，
@@ -298,61 +299,61 @@ TEST(LegacyTriangleBoundaryTest, HundredAndFirstTriangleStartsSecondBatch)
     EXPECT_EQ(counter.Count(), 1u);
 }
 
-TEST(QuadBatchBoundaryTest, HundredQuadsFillOneBatch)
+TEST(UnifiedBatchBoundaryTest, HundredQuadsFillOneBatch)
 {
-    Bamboo::QuadBatch batch;
+    Bamboo::SpriteBatch batch;
     batch.InitStorage(100);
     batch.BeginBatch();
     for (uint32_t i = 0; i < 100; ++i)
     {
         ASSERT_FALSE(batch.IsFull());
-        batch.Submit(kIdentity, kColor);
+        // DrawQuad 的统一提交：无效句柄落白槽 + 整张图 UV。
+        batch.Submit(kIdentity, kColor, Bamboo::SpriteBatch::kFullUV, Bamboo::AssetHandle{});
     }
     EXPECT_EQ(batch.PrimitiveCount(), 100u);
     EXPECT_EQ(batch.SubmittedVertexCount(), 400u);
     EXPECT_TRUE(batch.IsFull());
     EXPECT_FALSE(batch.IsEmpty());
+    EXPECT_EQ(batch.UsedSlotCount(), 1u);
 }
 
-TEST(QuadBatchBoundaryTest, HundredAndFirstQuadStartsSecondBatch)
+TEST(UnifiedBatchBoundaryTest, HundredAndFirstQuadStartsSecondBatch)
 {
-    Bamboo::QuadBatch batch;
-    batch.InitStorage(100);
-    batch.BeginBatch();
-
-    uint32_t batches = 1;
-    uint32_t firstBatchCount = 0;
+    std::vector<Bamboo::Renderer2D::BatchRecord> batches;
+    Bamboo::Renderer2D::InitHeadless(
+        [&batches](const Bamboo::Renderer2D::BatchRecord &record)
+        {
+            batches.push_back(record);
+        });
+    Bamboo::Renderer2D::BeginScene();
     for (uint32_t i = 0; i < 101; ++i)
     {
-        // Renderer2D::SubmitQuad 在提交前检查 IsFull()，满则 NextBatch（这里用 BeginBatch 代替
-        // 其 StartBatch 部分；Flush 只是把当前批发给 GPU，统计仍可按 PrimitiveCount 观察）。
-        if (batch.IsFull())
-        {
-            firstBatchCount = batch.PrimitiveCount();
-            ++batches;
-            batch.BeginBatch();
-        }
-        batch.Submit(Bamboo::Matrix4::Translate(Bamboo::Vector3{static_cast<float>(i), 0.0f, 0.0f}),
-                     kColor);
+        Bamboo::Renderer2D::DrawQuad(
+            Bamboo::Matrix4::Translate(Bamboo::Vector3{static_cast<float>(i), 0.0f, 0.0f}),
+            kColor);
     }
-    EXPECT_EQ(batches, 2u);
-    EXPECT_EQ(firstBatchCount, 100u);
-    EXPECT_EQ(batch.PrimitiveCount(), 1u);
-    EXPECT_EQ(batch.SubmittedVertexCount(), 4u);
-    EXPECT_FLOAT_EQ(batch.SubmittedVertices()[0].position.x, 99.5f);
-    EXPECT_EQ(firstBatchCount + batch.PrimitiveCount(), 101u);
+    Bamboo::Renderer2D::EndScene();
+    Bamboo::Renderer2D::Shutdown();
+
+    ASSERT_EQ(batches.size(), 2u);
+    EXPECT_EQ(batches[0].QuadCount, 100u);
+    EXPECT_EQ(batches[0].SpriteCount, 0u);
+    EXPECT_EQ(batches[1].QuadCount, 1u);
+    EXPECT_EQ(batches[0].QuadCount + batches[1].QuadCount, 101u);
 }
 
-TEST(QuadBatchBoundaryTest, PreservesSubmissionOrderWithinCapacity)
+TEST(UnifiedBatchBoundaryTest, PreservesSubmissionOrderWithinCapacity)
 {
-    Bamboo::QuadBatch batch;
+    Bamboo::SpriteBatch batch;
     batch.InitStorage(100);
     batch.BeginBatch();
-    batch.Submit(kIdentity, Bamboo::Color(1.0f, 0.0f, 0.0f, 1.0f));
+    batch.Submit(kIdentity, Bamboo::Color(1.0f, 0.0f, 0.0f, 1.0f),
+                 Bamboo::SpriteBatch::kFullUV, Bamboo::AssetHandle{});
     batch.Submit(Bamboo::Matrix4::Translate(Bamboo::Vector3{10.0f, 0.0f, 0.0f}),
-                 Bamboo::Color(0.0f, 1.0f, 0.0f, 1.0f));
+                 Bamboo::Color(0.0f, 1.0f, 0.0f, 1.0f),
+                 Bamboo::SpriteBatch::kFullUV, Bamboo::AssetHandle{});
     ASSERT_EQ(batch.SubmittedVertexCount(), 8u);
-    const Bamboo::QuadVertexLayout *vertices = batch.SubmittedVertices();
+    const Bamboo::SpriteVertexLayout *vertices = batch.SubmittedVertices();
     ASSERT_NE(vertices, nullptr);
     EXPECT_FLOAT_EQ(vertices[0].position.x, -0.5f);
     EXPECT_FLOAT_EQ(vertices[1].position.x, 0.5f);
@@ -360,57 +361,96 @@ TEST(QuadBatchBoundaryTest, PreservesSubmissionOrderWithinCapacity)
     EXPECT_FLOAT_EQ(vertices[4].position.x, 9.5f);
     EXPECT_FLOAT_EQ(vertices[5].position.x, 10.5f);
     EXPECT_FLOAT_EQ(vertices[4].color.g, 1.0f);
+    EXPECT_FLOAT_EQ(vertices[0].texIndex, 0.0f);
+    EXPECT_FLOAT_EQ(vertices[4].texIndex, 0.0f);
 }
 
-TEST(QuadBatchBoundaryTest, DefensiveSubmitAbortsWhenFull)
+TEST(UnifiedBatchBoundaryTest, MixedQuadAndSpriteSubmissionOrderIsPreserved)
+{
+    Bamboo::SpriteBatch batch;
+    batch.InitStorage(100);
+    batch.BeginBatch();
+    const auto handle = MakeHandle(7);
+    batch.Submit(kIdentity, Bamboo::Color(1.0f, 0.0f, 0.0f, 1.0f),
+                 Bamboo::SpriteBatch::kFullUV, Bamboo::AssetHandle{});
+    batch.Submit(kIdentity, Bamboo::Color(0.0f, 1.0f, 0.0f, 1.0f),
+                 Bamboo::SpriteBatch::kFullUV, handle);
+    batch.Submit(Bamboo::Matrix4::Translate(Bamboo::Vector3{10.0f, 0.0f, 0.0f}),
+                 Bamboo::Color(0.0f, 0.0f, 1.0f, 1.0f),
+                 Bamboo::SpriteBatch::kFullUV, Bamboo::AssetHandle{});
+    ASSERT_EQ(batch.SubmittedVertexCount(), 12u);
+    const Bamboo::SpriteVertexLayout *vertices = batch.SubmittedVertices();
+    ASSERT_NE(vertices, nullptr);
+    EXPECT_FLOAT_EQ(vertices[0].color.r, 1.0f);
+    EXPECT_FLOAT_EQ(vertices[0].texIndex, 0.0f);
+    EXPECT_FLOAT_EQ(vertices[4].color.g, 1.0f);
+    EXPECT_FLOAT_EQ(vertices[4].texIndex, 1.0f);
+    EXPECT_FLOAT_EQ(vertices[8].color.b, 1.0f);
+    EXPECT_FLOAT_EQ(vertices[8].texIndex, 0.0f);
+    EXPECT_FLOAT_EQ(vertices[8].position.x, 9.5f);
+    EXPECT_EQ(batch.PrimitiveCount(), 3u);
+    EXPECT_EQ(batch.UsedSlotCount(), 2u);
+}
+
+TEST(UnifiedBatchBoundaryTest, DefensiveSubmitAbortsWhenFull)
 {
     EXPECT_DEATH(
         {
             EnsureLogInitialized();
-            Bamboo::QuadBatch batch;
+            Bamboo::SpriteBatch batch;
             batch.InitStorage(100);
             batch.BeginBatch();
             for (uint32_t i = 0; i < 100; ++i)
             {
-                batch.Submit(kIdentity, kColor);
+                batch.Submit(kIdentity, kColor, Bamboo::SpriteBatch::kFullUV, Bamboo::AssetHandle{});
             }
-            batch.Submit(kIdentity, kColor);
+            batch.Submit(kIdentity, kColor, Bamboo::SpriteBatch::kFullUV, Bamboo::AssetHandle{});
         },
-        "QuadBatch is full");
+        "SpriteBatch is full");
 }
 
-TEST(QuadBatchBoundaryTest, DefensiveAllocateAbortsWhenFull)
+TEST(UnifiedBatchBoundaryTest, DefensiveAllocateAbortsWhenFull)
 {
     EXPECT_DEATH(
         {
             EnsureLogInitialized();
-            ExposedQuadBatch batch;
+            ExposedSpriteBatch batch;
             batch.InitStorage(100);
             batch.BeginBatch();
             for (uint32_t i = 0; i < 100; ++i)
             {
-                batch.Submit(kIdentity, kColor);
+                batch.Submit(kIdentity, kColor, Bamboo::SpriteBatch::kFullUV, Bamboo::AssetHandle{});
             }
             (void)batch.AllocVertex();
         },
         "PrimitiveBatch is full");
 }
 
-TEST(QuadBatchBoundaryTest, DefensiveCommitAbortsWhenFull)
+TEST(UnifiedBatchBoundaryTest, DefensiveCommitAbortsWhenFull)
 {
     EXPECT_DEATH(
         {
             EnsureLogInitialized();
-            ExposedQuadBatch batch;
+            ExposedSpriteBatch batch;
             batch.InitStorage(100);
             batch.BeginBatch();
             for (uint32_t i = 0; i < 100; ++i)
             {
-                batch.Submit(kIdentity, kColor);
+                batch.Submit(kIdentity, kColor, Bamboo::SpriteBatch::kFullUV, Bamboo::AssetHandle{});
             }
             batch.Commit();
         },
         "PrimitiveBatch::Commit called while full");
+}
+
+TEST(Renderer2DContractTest, InitWithoutTextureSourceAborts)
+{
+    EXPECT_DEATH(
+        {
+            EnsureLogInitialized();
+            Bamboo::Renderer2D::Init(nullptr);
+        },
+        "non-null ITextureSource");
 }
 
 TEST(SpriteBatchBoundaryTest, HundredSpritesStayInOneBatchForBothOverloads)

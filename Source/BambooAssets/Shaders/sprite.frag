@@ -1,4 +1,4 @@
-#version 420 core
+#version 450 core
 layout(binding = 0) uniform sampler2D textureSampler[32];
 
 in vec2 TexCoord;

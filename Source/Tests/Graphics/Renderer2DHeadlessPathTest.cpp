@@ -240,3 +240,109 @@ TEST_F(Renderer2DHeadlessPathTest, ExistingAndInvalidHandlesDoNotStartNewBatchWh
         }
     }
 }
+
+TEST_F(Renderer2DHeadlessPathTest, MixedQuadsAndSpritesSharePrimitiveCapacity)
+{
+    const Bamboo::AssetHandle handle = MakeHandle(7);
+    BeginRecording();
+    for (uint32_t i = 0; i < 100; ++i)
+    {
+        if ((i % 2) == 0)
+        {
+            Bamboo::Renderer2D::DrawQuad(
+                Bamboo::Matrix4::Translate(Bamboo::Vector3{static_cast<float>(i), 0.0f, 0.0f}),
+                kColor);
+        }
+        else
+        {
+            Bamboo::Renderer2D::DrawSprite(kIdentity, kColor, handle);
+        }
+    }
+    ASSERT_EQ(batches.size(), 0u);
+
+    Bamboo::Renderer2D::DrawSprite(kIdentity, kColor, handle);
+    EndRecording();
+
+    ASSERT_EQ(batches.size(), 2u);
+    EXPECT_EQ(batches[0].QuadCount, 50u);
+    EXPECT_EQ(batches[0].SpriteCount, 50u);
+    EXPECT_EQ(batches[0].SpriteSlotCount, 2u);
+    EXPECT_EQ(batches[1].QuadCount, 0u);
+    EXPECT_EQ(batches[1].SpriteCount, 1u);
+    EXPECT_EQ(batches[1].SpriteSlotCount, 2u);
+    EXPECT_EQ(batches[0].QuadCount + batches[0].SpriteCount, 100u);
+}
+
+TEST_F(Renderer2DHeadlessPathTest, MixedQuadsAndSpritesShareTextureSlots)
+{
+    BeginRecording();
+    for (uint32_t i = 0; i < 10; ++i)
+    {
+        Bamboo::Renderer2D::DrawQuad(kIdentity, kColor);
+    }
+    for (uint32_t i = 1; i <= 31; ++i)
+    {
+        Bamboo::Renderer2D::DrawSprite(kIdentity, kColor, MakeHandle(i));
+    }
+
+    // 槽表已满时，四边形（无效句柄白槽）、已有句柄、无效句柄都不应换批。
+    Bamboo::Renderer2D::DrawQuad(kIdentity, kColor);
+    Bamboo::Renderer2D::DrawSprite(kIdentity, kColor, MakeHandle(1));
+    Bamboo::Renderer2D::DrawSprite(kIdentity, kColor, Bamboo::AssetHandle{});
+    ASSERT_EQ(batches.size(), 0u);
+
+    // 第 32 张不同有效纹理在统一批次中换批。
+    Bamboo::Renderer2D::DrawSprite(kIdentity, kColor, MakeHandle(32));
+    EndRecording();
+
+    ASSERT_EQ(batches.size(), 2u);
+    EXPECT_EQ(batches[0].QuadCount, 11u);
+    EXPECT_EQ(batches[0].SpriteCount, 33u);
+    EXPECT_EQ(batches[0].SpriteSlotCount, 32u);
+    EXPECT_EQ(batches[0].SpriteSlotHandles[1], MakeHandle(1));
+    EXPECT_EQ(batches[0].SpriteSlotHandles[31], MakeHandle(31));
+    EXPECT_EQ(batches[1].QuadCount, 0u);
+    EXPECT_EQ(batches[1].SpriteCount, 1u);
+    EXPECT_EQ(batches[1].SpriteSlotCount, 2u);
+    EXPECT_EQ(batches[1].SpriteSlotHandles[1], MakeHandle(32));
+    EXPECT_FLOAT_EQ(batches[1].LastSpriteTexIndex, 1.0f);
+}
+
+TEST_F(Renderer2DHeadlessPathTest, StatisticsAccumulateAcrossBatchesAndResetOnNewScene)
+{
+    BeginRecording();
+    for (uint32_t i = 0; i < 250; ++i)
+    {
+        Bamboo::Renderer2D::DrawSprite(kIdentity, kColor, Bamboo::AssetHandle{});
+    }
+    Bamboo::Renderer2D::EndScene();
+
+    Bamboo::Renderer2D::Statistics stats = Bamboo::Renderer2D::GetStatistics();
+    EXPECT_EQ(stats.DrawCalls, 3u);
+    EXPECT_EQ(stats.Batches, 3u);
+    EXPECT_EQ(stats.Sprites, 250u);
+    EXPECT_EQ(stats.Quads, 0u);
+    EXPECT_EQ(stats.Triangles, 0u);
+    EXPECT_EQ(stats.TextureBindings, 0u); // headless 不发真实 Bind
+    EXPECT_EQ(Bamboo::Renderer2D::GetStatistics().DrawCalls, 3u); // EndScene 后仍可读
+
+    Bamboo::Renderer2D::BeginScene();
+    stats = Bamboo::Renderer2D::GetStatistics();
+    EXPECT_EQ(stats.DrawCalls, 0u);
+    EXPECT_EQ(stats.Batches, 0u);
+    EXPECT_EQ(stats.Sprites, 0u);
+    EXPECT_EQ(stats.Quads, 0u);
+    EXPECT_EQ(stats.Triangles, 0u);
+    EXPECT_EQ(stats.TextureBindings, 0u);
+
+    Bamboo::Renderer2D::DrawQuad(kIdentity, kColor);
+    Bamboo::Renderer2D::DrawTriangle(Bamboo::Vector3{0.0f, 0.0f, 0.0f}, kColor);
+    Bamboo::Renderer2D::EndScene();
+    stats = Bamboo::Renderer2D::GetStatistics();
+    EXPECT_EQ(stats.DrawCalls, 2u); // 旧 triangle 路径一次 + 统一 sprite/quad 批次一次
+    EXPECT_EQ(stats.Batches, 2u);
+    EXPECT_EQ(stats.Quads, 1u);
+    EXPECT_EQ(stats.Sprites, 0u);
+    EXPECT_EQ(stats.Triangles, 1u);
+    Bamboo::Renderer2D::Shutdown();
+}

@@ -1,56 +1,58 @@
 #pragma once
 
+#include <cstdint>
+
 #include "../../Math/Vector3.h"
 #include "../../Math/Matrix4.h"
+
 namespace Bamboo
 {
     struct TransformComponent
     {
+        /// 直接写入这些字段仍受支持；TransformSystem 通过已应用输入快照检测变化。
         Vector3 position{0.0f, 0.0f, 0.0f};
         Vector3 rotation{0.0f, 0.0f, 0.0f};
         Vector3 scale{1.0f, 1.0f, 1.0f};
 
-        bool dirty = true;
         Matrix4 localMatrix;
         Matrix4 worldMatrix;
 
         TransformComponent() = default;
         TransformComponent(const TransformComponent &other) = default;
 
-        void SetLocalToWorldMatrix(Vector3 &position, Vector3 &scale)
+        uint64_t GetLocalVersion() const { return m_LocalVersion; }
+        uint64_t GetWorldVersion() const { return m_WorldVersion; }
+        const Matrix4 &GetLocalMatrix() const { return localMatrix; }
+        const Matrix4 &GetWorldMatrix() const { return worldMatrix; }
+
+        /// TransformSystem 查询：直接字段写入也能被检测（与上次应用快照比较）。
+        bool NeedsMatrixUpdate() const
         {
-            // 设置 矩阵 位置 缩放
-            /** sx,0,0,x
-             *  0,sy,0,y
-             *  0,0,sz,z
-             *  0,0,0,1
-             */
-
-            localMatrix(0, 3) = position.x;
-            localMatrix(1, 3) = position.y;
-            localMatrix(2, 3) = position.z;
-
-            localMatrix(0, 0) = scale.x;
-            localMatrix(1, 1) = scale.y;
-            localMatrix(2, 2) = scale.z;
+            return !m_HasAppliedInput ||
+                   position != m_AppliedPosition ||
+                   rotation != m_AppliedRotation ||
+                   scale != m_AppliedScale;
         }
 
-        void SetPosition(Vector3 &position);
-        const Vector3 &GetPosition() const;
-
-        void SetRotation(Vector3 &rotation);
-        const Vector3 &GetRotation() const;
-
-        const Vector3 &GetScale() const;
-
-        void Translate(Vector3 &translation);
-        void Rotate(Vector3 &rotation);
-        void Scale(Vector3 &scale);
-
+        /// TransformSystem 完成矩阵构建后调用；只在这里记录输入快照并递增版本。
+        void ApplyMatrices(const Matrix4 &local, const Matrix4 &world)
+        {
+            localMatrix = local;
+            worldMatrix = world;
+            m_AppliedPosition = position;
+            m_AppliedRotation = rotation;
+            m_AppliedScale = scale;
+            m_HasAppliedInput = true;
+            ++m_LocalVersion;
+            m_WorldVersion = m_LocalVersion;
+        }
 
     private:
+        Vector3 m_AppliedPosition{0.0f, 0.0f, 0.0f};
+        Vector3 m_AppliedRotation{0.0f, 0.0f, 0.0f};
+        Vector3 m_AppliedScale{1.0f, 1.0f, 1.0f};
+        bool m_HasAppliedInput{false};
         uint64_t m_LocalVersion{0};
-        uint64_t m_WorldVersion{0}; // 世界版本
+        uint64_t m_WorldVersion{0};
     };
-
 }

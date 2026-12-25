@@ -1,64 +1,62 @@
 # AGENTS.md
 
-Bamboo 是 Windows-only 的 OpenGL 2D 游戏引擎，使用 C++20（`Source/CMakeLists.txt` 设置，见 `CMAKE_CXX_STANDARD 20`）、MSVC/Visual Studio 2022、CMake 3.20+、entt。源码注释和提交信息使用中文。先读 [docs/README.md](docs/README.md)：它是唯一长期维护的项目文档，记录当前事实、已知风险与优先级；本文件只列代理开发必须知道的操作约定。
+Bamboo 是 Windows-only 的 OpenGL 2D 游戏引擎：C++20（`Source/CMakeLists.txt`）、MSVC/Visual Studio 2022、CMake 3.20+、entt。**没有 C#/dotnet 依赖；此前实验性宿主已整体移除。** 源码注释和提交信息中文。先读 [docs/README.md](docs/README.md)：唯一长期维护文档。本文件只列代理必须知道的当前事实和操作约定。用户最新要求：**不得 git commit/push/stash/reset/checkout，所有改动保持未提交**。
 
 ## 构建与验证
 
-从 `Source/` 下执行（需要 Visual Studio 2022 的 C++ 桌面开发负载）：
+从 `Source/` 下执行：
 
 ```powershell
 cmake -S . -B build -G "Visual Studio 17 2022" -A x64
 cmake --build build --config Debug
 ```
 
-- 产物在 `Source/build/bin/Debug/`（`Sandbox.exe`、`Editor.exe`、`BambooTests.exe`）和 `Source/build/lib/Debug/`。
-- 测试用 GoogleTest，位于 `Source/Tests/`；`Tests/CMakeLists.txt` 用 `FetchContent` 下载 v1.17.0，不是 vendored 依赖。运行 `Source/build/bin/Debug/BambooTests.exe` 或 `ctest --test-dir Source/build -C Debug --output-on-failure`。
-- **当前核对的基线全绿**：共 41 条全部通过（原有 18 条 Core + 新增 23 条渲染批次/断言回归）。渲染测试为纯 CPU 无头，不验证真实 GPU 像素；仍没有资源/ECS 回归。只有实际跑过才能声称测试通过。
-- `Source/build/` 被忽略，不入库。若链接报 `LNK1168`，先确认 `Sandbox`/`Editor` 进程已退出，别运行旧 exe 当作新结果。
-- 当前没有 `/W4`、lint、格式化、CI 或 Release 验证门禁。不要把 Debug 构建成功说成“项目全部正常”。
+- 产物：`Source/build/bin/Debug/Sandbox.exe`、`Editor.exe`、`BambooTests.exe`、`BambooGLTests.exe`（opt-in）；库 `Source/build/lib/Debug/Bamboo.lib`。无 `.cs/.csproj/Scripts/nethost/runtimeconfig` 产物；禁止恢复 dotnet/nethost/脚本宿主接线。
+- `BambooTests` 72 条 CPU（原41 + Matrix2 + BreakoutGame17 + TransformCache7 + 本轮批次/契约新增5）；`BambooGLTests` 12 条 opt-in（深度/混合/quad白纹理/相机矩阵/sprites采样/UV/混合顺序/250精灵drawcalls/32槽/纹理fallback）。当前主构建缓存 ON：CTest **84/84**；默认 OFF 新构建 **72/72**。无 GPU CI 必须写 “GL tests excluded”，不能假绿。
+- 最近验证（2026-12-24）：Debug clean 全目标 success，无 warning；84/84；ImGui批次测试500→5 draw calls、切1000→10；默认 Breakout 发球得分/D移动正常。每次交付实际复跑，不只引用历史。
+- R-05/R-06/R-07/R-08/R-09 等旧债仍未修；不改就不写已修。当前无 CI、/W4、完整 Release/打包验证。
+- `Source/build` 忽略、不入库；LNK1168 先关旧 exe。
 
 ## 仓库和目标
 
-- `Source/Bamboo/` → `Bamboo` 静态库：引擎核心（Core、Math、ECS、Physics、Assets、Graphics、GraphicsAPI/OpenGL、Platform、Scene、Game、UI）。
-- `Source/Sandbox/` → `Sandbox.exe`：Breakout 演示（`BreakoutDemo/`），目前只能显示静态画面并用 A/D 移动被裁切的球拍；不是可玩游戏。
-- `Source/Editor/` → `Editor.exe`：编辑器空壳，自建 GLFW 窗口，绕过引擎且 ImGui OpenGL3 后端未接通。
-- `Source/Tests/` → `BambooTests.exe`；`Source/ThirdParty/` / `Source/BambooAssets/` 分别是 vendored 依赖与运行必要资源。
+- `Source/Bamboo/` → `Bamboo` 静态库：Core、Math、ECS、Physics、Assets、Graphics、GraphicsAPI/OpenGL、Platform、Scene、Game、UI。无 Scripting 模块。
+- `Source/Sandbox/BreakoutDemo/`：G1 默认场景，纯 C++ BreakoutGame（权威规则）+BreakoutSystem（输入/snapshot→ECS/标题）+BreakoutApp。保留这份 17 条纯规则回归，不加脚本/外部运行时。
+- `Source/Sandbox/BatchTest/`：ImGui 批次压力场景；`Sandbox.exe --batch-test [--batch-sprites N]` 才进入；默认无参数仍 Breakout。BatchTestApp 自定义 Run，不改引擎主循环；默认预创建2000 ECS精灵，可见数可调0..2000。精灵用 `BatchTest/Assets/` 中4张真实图（arrow.png、armor.png、awesomeface.png、container.jpg，均为项目自有图原样复制；通过AssetManager.Load<ImageAsset>加载，默认handle按 i%4 轮转、白色不染色）。Sandbox CMake 注入绝对路径宏 `BAMBOO_BATCH_TEST_ASSET_DIR`（移动仓库需重配）；HUD需显示 Image Textures4/4、Distinct in use、TextureBindings也应随图片槽增加（500默认通常25、1000时50），不要再把测试写成纯色/白纹理精灵。素材复制源为 Source/BambooAssets/Texture2d/同名文件，修改时保持同步。
+- `Source/Sandbox/main.cpp`：解析 `--batch-test` / `--batch-sprites N|N`；非法值告警并用默认500；没有参数→Breakout。
+- `Source/Editor/` 空壳；`Source/Tests/` CPU/GL tests；`Source/ThirdParty` vendored（含 imgui 1.92.4 target，Sandbox PRIVATE link imgui，仅BatchTest使用）；`Source/BambooAssets` 运行资源。
+- `Source/Tests/CMakeLists.txt`：`target_sources(BambooTests PRIVATE .../BreakoutGame.cpp)` 复用纯规则；GL目录从CPU测试排除，`BAMBOO_BUILD_GL_TESTS=ON` 建 `BambooGLTests` label gl；不要恢复 C# deps。
 
 ## 构建易踩点
 
-- `Source/Bamboo/Config.in.h` 在 CMake configure 时由 `configure_file` 生成 `build/generated/Config.h`，`BAMBOO_ASSET_ROOT` 是 `Source/BambooAssets/` 的**绝对路径**。移动/克隆仓库后必须重新 configure，否则资源加载失败。
-- 运行时图片走 `ResolveAssetPath`（可接受 `Texture2d/x.png` 或 `BambooAssets/Texture2d/x.png`）；shader 由 `OpenGLShader::ReadFile` 拼资源根。新增资源定位代码应复用同一根路径。
-- `Source/Bamboo/CMakeLists.txt` 和 `Source/Tests/CMakeLists.txt` 的 `GLOB_RECURSE` 带 `CONFIGURE_DEPENDS`；`Source/Sandbox/CMakeLists.txt` 的 glob **没有**，新增 Sandbox 文件后要手动重新 configure 或改 CMake。
-- `Source/ThirdParty/` 不要修改；新增运行依赖需接入 `Source/ThirdParty/CMakeLists.txt`。`Source/BambooAssets/` 是运行必要资源，必须入库；构建输出不入库。
+- `Config.in.h` configure 生成 `build/generated/Config.h`，`BAMBOO_ASSET_ROOT` 为绝对路径；移动/克隆/换机重配。Bamboo/Sandbox/Tests glob 带 `CONFIGURE_DEPENDS`，异常时手动重配。
+- GoogleTest FetchContent 1.17.0；离线传 `-DFETCHCONTENT_SOURCE_DIR_GOOGLETEST=".../googletest-src"`（本机缓存 Source/build/_deps/googletest-src）。
+- GL tests需要 GL4.5 隐藏窗口，无GPU不启用；默认OFF不假算进通过。构建/运行请用实际配置，不把 Debug 当 Release。
+- `Source/ThirdParty` 不改；必要资源入库；构建产物不入库。
 
-## 当前架构事实（改代码前核对）
+## 当前架构事实（本轮已变，旧文档/旧注释别信）
 
-- `Scene` 拥有 `World`（entt registry）、UUID→`Entity` 映射、`SystemRegistry`、可空的 `AssetManager*`。`Entity` 是 `{entt::entity, World*}` 视图：`IsValid()` 用 `registry.valid`，无组件/无效实体时不要裸调 `registry.get`；组件方法失败返回静态占位值并打断言日志。
-- `ISystem::Update(SystemContext&, float)` 是主入口；`GetPhase()` 默认 `Logic`。`SystemRegistry` 按阶段 order 排序：默认 Logic(10) → Physics(20) → Transform(30) → Render(40) → UI(100)。同阶段按注册顺序。`PreRender`/`None` 无默认 order，别依赖。
-- **`SystemRegistry::Register<T>()` 当前没有调用 `Init()`**；`PhysicsSystem::Init()` 实际不会执行。不要依据旧文档假定生命周期钩子已接通。
-- `SystemContext` 目前只有可写 `World&` 和可能为空的 `AssetManager*`，渲染阶段也能写 ECS；原计划的只读 `IRenderSystem`/依赖拓扑未实现。
-- `TransformSystem` 目前只算平移×缩放，旋转跳过、`dirty` 未使用；`CameraSystem` 更新 `primary` 相机的视图，只支持平移+Z 旋转的特例；`RendererSystem` 取最后一个相机组件，与 primary 选择不一致。
-- `Renderer2D` 是静态状态。`PrimitiveBatch<TDerived,TVertex>` 为 CRTP 模板；`QuadBatch`/`SpriteBatch` 已接入，单批上限 100 个图元；`SpriteBatch` 每批 32 个纹理槽，槽 0 固定白纹理，因此最多 31 张有效纹理。`BatchState.h` 的 `PrimitiveBatchCounter`/`SpriteSlotTable` 是非 GL 的容量/槽状态；`TriangleBatch` 和 `SpriteMaterial.h` 仍未接入主链路，三角形仍是 `Renderer2D` 内旧裸数组路径。
-- **批次边界与断言已修（2026-12-20 试点，勿回退）**：`BAMBOO_ASSERT` 失败记录错误后 `std::abort()`（不依赖 NDEBUG）；三个 `DrawQuad`、两个 `DrawSprite`、`DrawTriangle` 都在写入前处理满批：图元 100 个换批；仅“有效、未在槽表的新 handle”在 32 槽满时换批；已有 handle 复用、无效 handle 用槽 0，不误换批。底层 `AllocVertex`/`Commit`/`Submit` 有终止断言兜底。回归测试在 `Source/Tests/Graphics/`；不要修改旧行为后仍声称覆盖。
-- `Renderer2D::InitHeadless(BatchObserver)` 是纯 CPU 测试接缝：只分配顶点存储，`Flush()` 记录批次快照并回调，不碰 GL。必须与 `Shutdown()` 配对，不要把 headless 状态当正常渲染模式；普通 `Init()` 会清除 observer/Headless 标志。`Statistics::DrawCalls` 仍会在 `StartBatch` 被重置且未统计全部批次，不要用它判断换批次数。
-- 少数未在本轮范围的文件注释（如 `ECS/Entity.h`、`OpenGLTexture.cpp`）还写着“断言只打日志”，已失真；修到对应模块时顺手纠正，不要把注释当现行为。
-- 渲染/排序现状：`RendererSystem` 只有在列表中 zorder 不全相同时才排序，同 z 用随机 `AssetHandle::UUID` 作次键，因此同层覆盖顺序可能变化；三角形→四边形→精灵按类型固定顺序画，`zorder` 不跨类型排序。`SpriteRendererComponent` 的 rotation/opacity 当前不参与渲染。
-- `AssetManager` 生产代码使用 `Ref = std::shared_ptr`（`Core/Ref.h`），并实现 `ITextureSource`。`Core/Memory/BRefPtr.h`、`BWeakPtr.h` 等自研引用计数只被测试使用，不要当作生产资源基类。
-- `AssetDatabase` 当前仅内存中随机生成 UUID，无 `.meta` 持久化、无路径规范化、按路径 `Load<T>` 不校验已有类型；`AssetFactory` 对解码失败仍返回非空 `ImageAsset`，失败会被缓存。`Unload(handle)` 不清 `m_Textures`。当前句柄不能跨进程保存。
-- `Core/Reflection/*` 只由测试验证，组件未注册，`TypeRegister::GetType<T>()` 的类型索引表目前未被填充；`UI/` 多为空实现，`SceneSerializer` 为空，`PhysicsSystem::Update` 为空，无音频/C# 脚本。
-- `RendererAPI`/`Texture` 等仍有抽象层，但当前只有 OpenGL 可用。
+### 批次与渲染
+- **只有一份统一 SpriteBatch 同时处理纯色 Quad 和纹理 Sprite**。`QuadBatch.h`、`quad.vert/frag` 已删除。DrawQuad 以无效 handle+全 UV 提交到同一个 SpriteBatch，白色槽0采样与纯色等价；共享容量100/槽32。不要再新增第二套 QuadBatch/quad shader。
+- 直接交错 DrawQuad/DrawSprite 时**绘制顺序=提交顺序**（同一缓冲一次 draw）；RendererSystem 仍 tri→quad→sprite 调用，G1顺序不变。旧“固定先quad后sprite”不再成立。
+- `PrimitiveBatch<TDerived,TVertex>` CRTP 仍保留（现主要一个 SpriteBatch 实例），`BatchState.h` 的 PrimitiveBatchCounter/SpriteSlotTable 保留。旧裸数组三角形仍独立容量100、忽略 position/固定缩放；不与 quad/sprite 合并。别在本次小改时顺手改其几何。
+- **白纹理契约**：`Renderer2D::Init(ITextureSource*)` 必须非空（无默认参数；传入nullptr触发断言），白纹理由 AssetManager/ITextureSource 持有，Renderer不持有纹理。GetTexture 无效handle应返白纹理；有效但缺失/类型错可返白纹理/ nullptr，Renderer Flush 对 nullptr 查询 GetTexture(AssetHandle{}) 后回退，仍null断言失败，不静默沿用旧纹理。所有绑定仍只走 Texture::Bind(slot)。
+- **统计 API**：`Renderer2D::Statistics { DrawCalls,Batches,Sprites,Quads,Triangles,TextureBindings }`，`Renderer2D::GetStatistics()`。BeginScene/InitHeadless清帧统计；StartBatch/NextBatch只清批内状态（不能重置DrawCalls）；仅在真实 DrawIndexed/Bind 后累计。Headless中DrawCalls/Batches表示计划flush，不冒充GL。旧统计只在triangle++/StartBatch重置已删；不要恢复 BatchStatistics 旧机制。
+- 2D深度关闭、blend保留；CPU Matrix4 row-major，GPU上传经 `MatrixUpload.h::TransposeForGLUpload` 转置（Renderer2D相机UBO和OpenGLShader::SetMat4）。GL4.5 core hints/校验，shader #version450；Shutdown释放TriangleVAO/VBO/Shader/UBO Ref。
+- `InitHeadless` CPU测试接缝保留：配对Shutdown、不支持camera BeginScene；BatchRecord的逻辑Quad/Sprite计数可区分，但实际共用单批/单draw；slot非空统一批时有效。SpriteBatch的100/101、31有效纹理+白槽、已有/无效handle不误换批、底层写前断言都是必须保留回归。
+- RendererSystem现在不做矩阵乘法：`SpriteRendererComponent/QuadComponent.GetModelMatrix(transform)` lazily缓存 `worldMatrix*Scale(size)`，按 transform.GetWorldVersion()+size失效；只读const Matrix4&提交。渲染代码/注释清理后仍保留排序旧逻辑：needsSort只在z不全同时；同z随机UUID次键不稳。tri→quad→sprite类型固定序未改；rotation/opacity仍未进渲染。
 
-## 当前优先级
+### Transform版本缓存
+- `TransformComponent` 保留 public position/rotation/scale/localMatrix/worldMatrix；无dirty字段、无旧无定义setter。TransformSystem用已应用输入快照检测直接字段写入（不要要求所有调用改setter）；仅NeedsMatrixUpdate时构建 `Translate(position)*Scale(scale)`，当前无层级 world=local，rotation仍不参与矩阵（保持既有），ApplyMatrices 递增 localVersion并令worldVersion=localVersion。无变化重复Update不递增/不重建。
+- `ApplyMatrices` 是唯一版本递增处；不要在外面直接改版本或叠另一套dirty。GetLocalVersion/GetWorldVersion/GetLocalMatrix/GetWorldMatrix 可读。Sprite/Quad缓存以 transform world version和size失效；size直接改也会检测。改/复制缓存字段保持valid/version/snapshot一致。
+- 新CPU测试 `Tests/ECS/TransformCacheTest.cpp` 7条锁定首次/无变化/直接写position scale rotation、sprite/quad size、跨实体独立、Logic写→Transform→Render读最新。
 
-1. 用最小 C++ 纵向切片把 Breakout 做成一局可玩（球、AABB 碰撞、砖块消除、胜负重开、帧时间上限、坐标/球拍位置），之后立即做最小 C# 宿主加载/Update/热重载/卸载 spike。
-2. 保持测试全绿，整理半成品（自研引用计数、反射、未接线材质/三角形批次）；不要继续横向铺新抽象。
-3. 次优：稳定资源 `.meta` 身份/失败语义/卸载；补 ECS Init、相机选择与确定性排序；加 CI。
+### 其余
+- Scene World/Entity/SystemRegistry等：阶段 Logic10→Physics20→Transform30→Render40→UI100；Register<T>仍不调用ISystem::Init（Physics Init死代码）；CameraSystem primary view与RendererSystem last camera不一致；R05/R06/R07/R08/R09未修。资源 UUID仅内存/无.meta/Unload不清m_Textures等旧债仍在。
+- BRefPtr/BWeakPtr/Reflection只实验；UI空；无音频；无脚本层。
 
-完整风险与验收见 [docs/README.md](docs/README.md)。旧文档已删除；源码注释中残留的 `P0-x/P1-x` 等是历史编号，不是当前权威索引。
-
-## 注释与修改约定
-
-- 注释少但可信：记录坐标/矩阵存储序、角度制、不变量、前置条件和具体 TODO；不复述代码，不留注释掉的旧实现（用 Git 历史），不留未填占位符，不写与实现矛盾的文档注释。
-- 坐标/矩阵约定以现有代码为准：`Matrix4` 行主序；当前默认相机是中心原点的像素正交相机（视口 1280×720 时约 x∈[-640,640]、y∈[-360,360]）；角度/弧度转换处要显式，历史代码有混用。
-- 提交信息建议 `类型(模块): 描述`（如 `docs: 重写当前状态与优先级`），一次提交一个主题。
-- 改行为/修复/路线时同步更新 `docs/README.md` 的已验证事实；计划不能写进现状，测试未绿不能说绿。不要恢复已删除的旧缺陷总表、历史 C# 调研快照或自动生成的代码统计报告。多 Agent 任务使用独立 worktree，独立验证者未通过前不合并，详见 `docs/README.md §7`。
+## 当前优先级/约定
+1. 保持 G1纯C++可玩+批次测试可用；CPU72+GL12（有GPU）都要绿；不要再引C#或Sandbox专属脚本。
+2. 后续工程债：R06相机视图顺序/R05默认投影/R09无相机UBO；R04已修但资源生命周期未修；R07/R08后置。可选：单派生后折叠CRTP（不减少draw，独立做）；清无用三角形入口先确认需求。
+3. 注释少而可信：无注释旧代码、错缺陷号、复述废话；本轮已清 RendererSystem/Renderer2D/Transform中旧矩阵/排序无用注释，别加回。
+4. 用户要求本轮不提交：不要 commit/push/stash/reset/checkout；多Agent时Lead整合前别让其他人提交。文档状态同改：README/AGENTS/docs README同步事实，不改计划冒充完成。
+5. ImGui仅Sandbox BatchTest使用，不改引擎主循环；BatchTestApp关闭时先Shutdown ImGui再Window；HUD统计必须在Scene.Update(EndScene)后读取，UI调整下一帧生效；默认Breakout不受影响。测试图片均在 `Source/Sandbox/BatchTest/Assets/`，不要再改回纯色；加载失败时HUD红色报错、不得假装显示4图OK。

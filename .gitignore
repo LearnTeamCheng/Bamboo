@@ -93,12 +93,6 @@ Code-queries-main.zip
 *.dmp
 crashdump/
 
-# ---------- .NET / C# 脚本层（R3 之后会用到） ----------
-project.lock.json
-*.nuget.g.props
-*.nuget.g.targets
-*.userprefs
-
 # ---------- 系统杂项 ----------
 Thumbs.db
 ehthumbs.db
@@ -114,6 +108,5 @@ $RECYCLE.BIN/
 #   Source/BambooAssets/**       —— 引擎资源（Shaders/、Texture2d/）
 #   *.bamboo.json / *.prefab     —— 场景与预制体
 #   *.meta                       —— 资源 GUID 元数据（丢失即断链）
-#   .csproj                      —— 脚本工程定义
 #   CMakeLists.txt / CMakePresets.json
 # ============================================================

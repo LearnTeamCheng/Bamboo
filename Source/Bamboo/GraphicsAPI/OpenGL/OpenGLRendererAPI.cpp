@@ -10,8 +10,8 @@ namespace Bamboo
     {   
         // 调试用：想以线框模式查看几何体时，在本地临时打开 glPolygonMode(GL_FRONT_AND_BACK, GL_LINE)
 
-        // 深度测试
-        glEnable(GL_DEPTH_TEST);
+        // 当前渲染器只有 2D 批次：同深度图元必须按绘制顺序覆盖，不能依赖深度测试。
+        glDisable(GL_DEPTH_TEST);
         // 混合
         glEnable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
@@ -39,4 +39,3 @@ namespace Bamboo
 
 
 }
-

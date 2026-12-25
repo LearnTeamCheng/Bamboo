@@ -4,6 +4,7 @@
 #include "../Bamboo/Core/Log.h"
 #include "Config.h"
 #include "OpenGLShader.h"
+#include "../../Graphics/MatrixUpload.h"
 
 namespace Bamboo
 {
@@ -60,7 +61,10 @@ namespace Bamboo
 
     void OpenGLShader::SetMat4(const std::string &name, const Matrix4 &value)
     {
-        glUniformMatrix4fv(glGetUniformLocation(m_RendererID, name.c_str()), 1, GL_FALSE, value.GetData());
+        // 与 Renderer2D 的 UBO 上传保持同一约定：CPU row-major，上传前显式转置。
+        const Matrix4 uploadValue = TransposeForGLUpload(value);
+        glUniformMatrix4fv(glGetUniformLocation(m_RendererID, name.c_str()), 1, GL_FALSE,
+                           uploadValue.GetData());
     }
 
     void OpenGLShader::Compile(const std::unordered_map<GLenum, std::string> &shaderSources)
